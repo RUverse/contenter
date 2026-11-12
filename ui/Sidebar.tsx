@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { api, thumbUrl, type Asset, type NodeType } from "./api";
+import { Signature } from "./Sig";
 import { TEMPLATES, addChain, defaultParams, idBaseFor, newNodeId, useStudio, type Template } from "./studio";
 
 type Tab = "nodes" | "filters" | "templates";
@@ -10,6 +11,9 @@ export const DND_ASSET = "application/x-studio-asset";
 const PRICE_HINT: Record<string, string> = {
   "image.generate": "from about $0.01 per image",
   "video.generate": "from about $0.01 per second",
+  "video.avatar": "about $0.05 per second",
+  "audio.speech": "under 1¢ per sentence",
+  "audio.music": "about $0.04 per track",
 };
 
 export function Sidebar({ open }: { open: boolean }) {
@@ -64,7 +68,8 @@ function TypeList({ category }: { category: NodeType["category"] }) {
             title="Drag onto the canvas, or click to add"
           >
             <span className="type-title">{t.title}</span>
-            <span className="type-desc">{firstSentence(t.description)}</span>
+            <Signature takes={t.takes} gives={t.gives} />
+            <span className="type-desc">{HINT[t.type] ?? firstSentence(t.description)}</span>
             {PRICE_HINT[t.type] && <span className="type-price">{PRICE_HINT[t.type]}</span>}
           </button>
         </li>
@@ -74,6 +79,18 @@ function TypeList({ category }: { category: NodeType["category"] }) {
 }
 
 const firstSentence = (s: string) => s.split(/(?<=\.)\s/)[0] ?? s;
+
+/** One plain line per node for the library; the chips above it already say what goes in and out. */
+const HINT: Record<string, string> = {
+  "image.generate": "A new picture from a description. Reference photos keep a character or product the same.",
+  "video.generate": "A clip from a description, or a still brought to life. Can include sound and speech.",
+  "video.avatar": "A photo that says exactly your script, with lip sync.",
+  "audio.speech": "A voiceover that says exactly your text, in a voice you pick.",
+  "audio.music": "A background track from a description.",
+  "media.fit": "Crop, resize or pad to an exact size.",
+  "media.adjust": "Brightness, contrast, saturation and tone curves.",
+  "media.text": "A headline or caption burned into an image or clip.",
+};
 
 function Assets() {
   const s = useStudio();
@@ -124,11 +141,24 @@ function Assets() {
           ))}
         </ul>
       ) : (
-        <p className="hint">Drop photos or videos here to use them in shots.</p>
+        <p className="hint">Drop photos, videos or sound here to use them.</p>
       )}
       {audio.length > 0 && (
         <ul className="audio-list">
-          {audio.map((a) => <li key={a.path}>♪ {a.path.replace("assets/", "")}</li>)}
+          {audio.map((a) => (
+            <li key={a.path}>
+              <button
+                type="button"
+                className="audio-asset"
+                draggable
+                onDragStart={(e) => { e.dataTransfer.setData(DND_ASSET, a.path); e.dataTransfer.effectAllowed = "copy"; }}
+                onClick={() => addAsset(a)}
+                title={`${a.path}. Drag onto the canvas, or click to add.`}
+              >
+                <span aria-hidden="true">♪</span> {a.path.replace("assets/", "")}
+              </button>
+            </li>
+          ))}
         </ul>
       )}
     </section>

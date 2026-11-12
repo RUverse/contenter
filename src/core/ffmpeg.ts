@@ -3,7 +3,7 @@ import type { Media, MediaKind } from "./types.ts";
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]);
 const AUDIO_EXT = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]);
 
-export function kindFromPath(path: string): MediaKind | "audio" {
+export function kindFromPath(path: string): MediaKind {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return IMAGE_EXT.has(ext) ? "image" : AUDIO_EXT.has(ext) ? "audio" : "video";
 }
@@ -47,25 +47,52 @@ async function ffprobe(path: string): Promise<ProbeInfo> {
 export async function probe(path: string): Promise<Media> {
   const info = await ffprobe(path);
   const video = info.streams?.find((s) => s.codec_type === "video");
-  if (!video?.width || !video.height) throw new Error(`No image/video stream in ${path}`);
+  const hasAudio = info.streams?.some((s) => s.codec_type === "audio") ?? false;
+  // by extension first: an mp3 with cover art also has a "video" stream
+  if (kindFromPath(path) === "audio" || (!video && hasAudio)) {
+    return { kind: "audio", path, width: 0, height: 0, duration: Number(info.format?.duration ?? 0) };
+  }
+  if (!video?.width || !video.height) throw new Error(`No image, video or audio stream in ${path}`);
   const kind = kindFromPath(path) === "image" ? "image" : "video";
   const media: Media = { kind, path, width: video.width, height: video.height };
   if (kind === "video") {
     media.duration = Number(info.format?.duration ?? 0);
-    media.hasAudio = info.streams?.some((s) => s.codec_type === "audio") ?? false;
+    media.hasAudio = hasAudio;
   }
   return media;
 }
 
-/** Lightweight description of any media file, including audio (for asset listings). */
+/** Lightweight description of any media file (for asset listings). */
 export async function describe(path: string): Promise<{ kind: string; width?: number; height?: number; duration?: number }> {
-  const kind = kindFromPath(path);
-  if (kind !== "audio") {
-    const m = await probe(path);
-    return { kind: m.kind, width: m.width, height: m.height, duration: m.duration };
-  }
-  const info = await ffprobe(path);
-  return { kind, duration: Number(info.format?.duration ?? 0) };
+  const m = await probe(path);
+  return m.kind === "audio"
+    ? { kind: m.kind, duration: m.duration }
+    : { kind: m.kind, width: m.width, height: m.height, duration: m.duration };
+}
+
+/** Raw 16-bit little-endian PCM (what several speech models return) wrapped in a WAV header. */
+export function pcmToWav(pcm: Uint8Array, sampleRate = 24000, channels = 1): Uint8Array {
+  const out = new Uint8Array(44 + pcm.length);
+  const v = new DataView(out.buffer);
+  const ascii = (o: number, s: string) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
+  ascii(0, "RIFF"); v.setUint32(4, 36 + pcm.length, true); ascii(8, "WAVE");
+  ascii(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, channels, true);
+  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * channels * 2, true);
+  v.setUint16(32, channels * 2, true); v.setUint16(34, 16, true);
+  ascii(36, "data"); v.setUint32(40, pcm.length, true);
+  out.set(pcm, 44);
+  return out;
+}
+
+/** File extension for audio bytes, from their magic numbers; null when it looks like headerless PCM. */
+export function sniffAudioExt(b: Uint8Array): string | null {
+  const tag = String.fromCharCode(...b.slice(0, 4));
+  if (tag === "RIFF") return "wav";
+  if (tag === "OggS") return "ogg";
+  if (tag === "fLaC") return "flac";
+  if (tag.startsWith("ID3") || (b[0] === 0xff && (b[1]! & 0xe0) === 0xe0)) return "mp3";
+  if (String.fromCharCode(...b.slice(4, 8)) === "ftyp") return "m4a";
+  return null;
 }
 
 /** Apply a -vf filter chain to an image or video; videos are re-encoded to H.264 with audio copied. */

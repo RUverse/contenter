@@ -8,32 +8,39 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Studio } from "./app.ts";
 import { ROOT, setupEnv } from "./core/env.ts";
-import { ClipSchema, MusicSchema, TextSchema } from "./core/project.ts";
+import { AudioClipSchema, ClipSchema, MusicSchema, TextSchema } from "./core/project.ts";
 
 console.log = console.error;
 await setupEnv();
 const studio = new Studio(ROOT);
 
-const INSTRUCTIONS = `Content Creator makes short vertical videos (reels) from node graphs plus a timeline.
+const INSTRUCTIONS = `Content Creator makes marketing media from node graphs: short vertical videos (reels, ads) assembled on a timeline, and still images (ad visuals, thumbnails).
 
-Workflow:
-1. list_assets (character/product images are in assets/), then list_projects or create_project (default 1080x1920 @ 30fps).
-2. Build each shot as nodes with add_node. Typical shots:
-   - animate an existing image: media.load -> media.fit (crop/pad to 9:16, e.g. 720x1280) -> video.generate (firstFrame)
-   - same character, new scene: media.load -> image.generate (ref1, aspect_ratio 9:16) -> video.generate (firstFrame)
-   list_node_types has every node's params; list_models has model capabilities and prices.
-3. estimate, then run_nodes with max_cost_usd >= the estimate. Video takes ~20s-2min; if status is "running", call get_run.
-4. preview every generated clip (frame strip) and fix problems before using it: change the prompt, bump "take", or trim with timeline in/out.
-5. set_timeline: clips in order (trim with in/out), texts (a hook in the first ~2s, short lines), optional music from assets/.
-6. render_reel writes output/<project>/reel.mp4; preview target "reel" to check it.
+Every node says what it takes and gives, e.g. image + text → video + audio (list_node_types shows it per node type, get_project per node as it is wired now). Kinds are image, video, audio and text; text is typed into the node (prompt, script). An output only connects to an input that accepts its kind.
+
+Work in stages, and show the user each stage before paying for the next. They watch the same project live in the editor and can adjust any node there.
+1. Plan (free): agree on the idea, the script and a shot list: per shot what is seen, what is said and how long. Short shots (2-4 s) hide model flaws.
+2. Stills (cents each): one image per shot. list_assets has the user's product and character photos; image.generate with those as references keeps them consistent. preview them and refine until the user approves.
+3. Motion (most of the cost): video.generate with each approved still as firstFrame; video.avatar when a person must say exact words. Give the estimate first.
+4. Sound: audio.speech for voiceover, audio.music (or an audio asset) for music.
+5. Edit: set_timeline (clips with trims, texts with a hook in the first 2 s, audio, music), then render_reel and preview target "reel".
+A still ad stops after stage 2: media.fit to the target size, media.text for the headline or price, run the node; the file lands in output/<project>/.
+
+Nodes:
+- source: media.load (an image, video or audio file from assets/)
+- generate (paid): image.generate (text + reference images → image), video.generate (text + first/last frame or references → video, plus audio when generate_audio is on), video.avatar (photo + script → lip-synced talking clip), audio.speech (text → voiceover), audio.music (text → music)
+- local and free: media.fit (crop, resize, pad), media.adjust (brightness, contrast, curves), media.text (burn text into an image or clip)
+list_node_types has every param; list_models has capabilities and prices for video, image, speech and music models.
+
+Running: estimate, then run_nodes with max_cost_usd >= the estimate. Video takes ~20s-2min; if status is "running", call get_run. Check every result with preview before building on it: change the prompt, bump "take" for another try, or trim it on the timeline.
 
 Cost rules:
-- Only image.generate and video.generate cost money. Finished nodes are cached; re-running them is free, so never recreate a node just to reuse its output.
+- Only generate nodes cost money. Finished nodes are cached; re-running them is free, so never recreate a node just to reuse its output.
 - Tell the user the estimate before spending more than about $0.50, and prefer cheap models. Check list_models for current prices.
 - tbc/mischief-1 is very cheap but 16:9 only: letterbox the 9:16 frame into 1280x720 (media.fit mode=contain), then crop the 9:16 middle of the result back out (media.fit with crop).
 - A daily budget is enforced by the server. If it blocks a run, ask the user; do not try to work around it.`;
 
-const server = new McpServer({ name: "content-creator", version: "0.2.0" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "content-creator", version: "0.3.0" }, { instructions: INSTRUCTIONS });
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const text = (x: unknown): Content => ({ type: "text", text: typeof x === "string" ? x : JSON.stringify(x, null, 1) });
@@ -66,15 +73,15 @@ const wait = z.number().int().min(0).max(110).optional().describe("seconds to wa
 
 server.registerTool("list_node_types", {
   title: "List node types",
-  description: "All node types with their inputs and parameter JSON schemas. Read this before add_node.",
+  description: "All node types: what each takes and gives (e.g. image + text → video), its inputs and its parameter JSON schema. Read this before add_node.",
   annotations: readOnly,
 }, handler(async () => studio.nodeTypes()));
 
 server.registerTool("list_models", {
   title: "List AI models",
-  description: "Video or image models on OpenRouter with capabilities and prices, cheapest first.",
+  description: "Video, image, speech (with their voices) or music models on OpenRouter: what each takes and gives, capabilities and prices, cheapest first.",
   inputSchema: {
-    kind: z.enum(["video", "image"]),
+    kind: z.enum(["video", "image", "speech", "music"]),
     aspect_ratio: z.string().optional().describe('only models supporting this, e.g. "9:16"'),
     image_input: z.boolean().optional().describe("video: accepts a first frame; image: accepts reference images"),
     limit: z.number().int().min(1).max(60).optional().describe("default 15"),
@@ -122,7 +129,7 @@ server.registerTool("create_project", {
 
 server.registerTool("get_project", {
   title: "Get project",
-  description: "The project's nodes (with status ready / not run and output info), timeline, last render and today's budget.",
+  description: "The project's nodes (what each takes and gives as wired now, status ready / not run, output info), timeline, last render and today's budget.",
   inputSchema: { project },
   annotations: readOnly,
 }, handler(async (a) => studio.getProject(a.project)));
@@ -164,17 +171,18 @@ server.registerTool("remove_node", {
 
 server.registerTool("set_timeline", {
   title: "Set timeline",
-  description: "Replace any of: clips (in order), texts (overlays), music, clipVolume. Omitted fields stay unchanged; music=null removes music.",
+  description: "Replace any of: clips (video and images, in order), texts (overlays), audio (voiceover and other sounds placed at a time), music (a file or an audio node; dips under the audio track), clipVolume. Omitted fields stay unchanged; music=null removes music.",
   inputSchema: {
     project,
     clips: z.array(ClipSchema).optional(),
     texts: z.array(TextSchema).optional(),
+    audio: z.array(AudioClipSchema).optional(),
     music: MusicSchema.nullable().optional(),
     clipVolume: z.number().min(0).max(2).optional(),
   },
   annotations: edit,
 }, handler(async (a) => studio.setTimeline(a.project, {
-  clips: a.clips, texts: a.texts, music: a.music, clipVolume: a.clipVolume,
+  clips: a.clips, texts: a.texts, audio: a.audio, music: a.music, clipVolume: a.clipVolume,
 })));
 
 // ------------------------------------------------------------ run
@@ -232,7 +240,7 @@ server.registerTool("get_run", {
 
 server.registerTool("preview", {
   title: "Preview",
-  description: "A strip of evenly spaced frames from a node's output or the rendered reel, so you can check motion, framing and artifacts.",
+  description: "A strip of evenly spaced frames from a node's output or the rendered reel, so you can check motion, framing and artifacts. For audio it is the waveform plus the duration.",
   inputSchema: {
     project,
     target: z.string().describe('node id, or "reel"'),

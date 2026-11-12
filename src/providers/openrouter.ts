@@ -33,7 +33,8 @@ function apiKey(): string {
   return key;
 }
 
-async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** Authenticated request; the caller reads the body (JSON, raw audio bytes or an event stream). */
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(`${BASE}${path}`, {
       ...init,
@@ -50,8 +51,12 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       try { msg = JSON.parse(body).error?.message ?? body; } catch {}
       throw new Error(`OpenRouter ${res.status}: ${msg}`);
     }
-    return (await res.json()) as T;
+    return res;
   }
+}
+
+async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await (await request(path, init)).json()) as T;
 }
 
 let modelsMemo: Promise<VideoModel[]> | undefined;
@@ -201,6 +206,97 @@ export interface ImageResult {
 
 export async function generateImage(body: Record<string, unknown>): Promise<ImageResult> {
   return api<ImageResult>("/images", { method: "POST", body: JSON.stringify(body) });
+}
+
+// ---------------------------------------------------------------- speech and music
+
+/** A model from the general models list (speech and music models are listed there, not on their own endpoint). */
+export interface AudioModel {
+  id: string;
+  name: string;
+  description?: string;
+  supported_voices?: string[];
+  pricing: { prompt: string; completion: string };
+}
+
+const audioMemo = new Map<string, Promise<AudioModel[]>>();
+
+function modelsByOutput(modality: "speech" | "audio", cacheRoot: string): Promise<AudioModel[]> {
+  let p = audioMemo.get(modality);
+  if (!p) {
+    p = cachedPublicJson<{ data: AudioModel[] }>(
+      `${BASE}/models?output_modalities=${modality}`, join(cacheRoot, "meta", `${modality}-models.json`),
+    ).then((b) => b.data);
+    audioMemo.set(modality, p);
+  }
+  return p;
+}
+
+export const speechModels = (cacheRoot = ".cache") => modelsByOutput("speech", cacheRoot);
+
+export async function speechModel(id: string): Promise<AudioModel> {
+  const m = (await speechModels()).find((x) => x.id === id);
+  if (!m) throw new Error(`Unknown speech model "${id}". Use list_models with kind=speech.`);
+  return m;
+}
+
+/**
+ * Speech is billed per input character; some models (Gemini) also bill the audio they return,
+ * at about 25 audio tokens per second of speech (~15 characters).
+ */
+export function speechPrice(m: AudioModel, chars: number): number {
+  const perChar = Number(m.pricing.prompt) || 0;
+  const perAudioToken = Number(m.pricing.completion) || 0;
+  return chars * perChar + (chars / 15) * 25 * perAudioToken;
+}
+
+export async function createSpeech(body: Record<string, unknown>): Promise<{ bytes: Uint8Array; contentType: string }> {
+  const res = await request("/audio/speech", { method: "POST", body: JSON.stringify(body) });
+  return { bytes: new Uint8Array(await res.arrayBuffer()), contentType: res.headers.get("content-type") ?? "" };
+}
+
+/** Music models answer through chat completions with audio output; the price is only stated in their description. */
+export async function musicModels(cacheRoot = ".cache"): Promise<AudioModel[]> {
+  return (await modelsByOutput("audio", cacheRoot)).filter((m) => /music|song/i.test(`${m.name} ${m.description ?? ""}`));
+}
+
+export async function musicModel(id: string): Promise<AudioModel> {
+  const m = (await musicModels()).find((x) => x.id === id);
+  if (!m) throw new Error(`Unknown music model "${id}". Use list_models with kind=music.`);
+  return m;
+}
+
+export function musicPrice(m: AudioModel): number | null {
+  const found = /\$([0-9.]+) per (?:clip|song|track|request)/i.exec(m.description ?? "");
+  return found ? Number(found[1]) : null;
+}
+
+/** Chat completion with audio output. Audio only arrives as a stream of base64 chunks. */
+export async function generateAudio(body: Record<string, unknown>): Promise<{ bytes: Uint8Array; cost?: number; text: string }> {
+  const res = await request("/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ ...body, modalities: ["text", "audio"], stream: true }),
+  });
+  const chunks: string[] = [];
+  let cost: number | undefined;
+  let text = "";
+  for (const line of (await res.text()).split("\n")) {
+    if (!line.startsWith("data: ")) continue;
+    const data = line.slice(6).trim();
+    if (data === "[DONE]") continue;
+    let j: { error?: { message?: string }; usage?: { cost?: number }; choices?: { delta?: { content?: string; audio?: { data?: string } } }[] };
+    try { j = JSON.parse(data); } catch { continue; }
+    if (j.error) throw new Error(`OpenRouter: ${j.error.message ?? "audio generation failed"}`);
+    if (typeof j.usage?.cost === "number") cost = j.usage.cost;
+    const delta = j.choices?.[0]?.delta;
+    if (delta?.audio?.data) chunks.push(delta.audio.data);
+    if (typeof delta?.content === "string") text += delta.content;
+  }
+  if (!chunks.length) throw new Error(`model returned no audio${text ? `: ${text.slice(0, 200)}` : ""}`);
+  // one base64 string cut into pieces is joined first; pieces that are each padded are decoded one by one
+  const padded = chunks.slice(0, -1).some((c) => c.endsWith("="));
+  const bytes = padded ? Buffer.concat(chunks.map((c) => Buffer.from(c, "base64"))) : Buffer.from(chunks.join(""), "base64");
+  return { bytes: new Uint8Array(bytes), cost, text };
 }
 
 export async function fileToDataUrl(path: string): Promise<string> {

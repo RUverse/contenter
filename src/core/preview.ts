@@ -4,11 +4,22 @@ import { sha } from "./engine.ts";
 import { execBytes, kindFromPath, probe } from "./ffmpeg.ts";
 import type { Media } from "./types.ts";
 
+/** Filter graph that draws a sound's loudness over time on the editor's dark background. */
+const waveform = (w: number, h: number) =>
+  `color=c=0x1c2026:s=${w}x${h}[bg];[0:a]aformat=channel_layouts=mono,showwavespic=s=${w}x${h}:colors=0x9aa3b0[wave];[bg][wave]overlay=format=auto`;
+
 /**
  * A single JPEG strip of evenly spaced frames, small enough to hand to an AI so it can judge
  * motion, framing and artifacts without downloading the video.
  */
 export async function contactSheet(media: Media, frames: number, width: number): Promise<{ jpeg: Uint8Array; times: number[] }> {
+  if (media.kind === "audio") {
+    const jpeg = await execBytes([
+      "ffmpeg", "-v", "error", "-i", media.path, "-filter_complex", waveform(Math.max(480, width * 3), 120),
+      "-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "-",
+    ]);
+    return { jpeg, times: [] };
+  }
   if (media.kind === "image" || !media.duration) {
     const jpeg = await execBytes([
       "ffmpeg", "-v", "error", "-i", media.path, "-vf", `scale=${width}:-2:flags=lanczos`,
@@ -39,11 +50,16 @@ export async function thumbnail(cacheRoot: string, path: string, width: number):
   if (await Bun.file(out).exists()) return out;
   await mkdir(join(cacheRoot, "thumbs"), { recursive: true });
   const args = ["ffmpeg", "-v", "error", "-y"];
-  if (kindFromPath(path) === "video") {
-    const m = await probe(path);
-    args.push("-ss", String(((m.duration ?? 0) * 0.4).toFixed(2)));
+  if (kindFromPath(path) === "audio") {
+    // sound has no picture: draw its waveform instead
+    args.push("-i", path, "-filter_complex", waveform(width, Math.max(2, Math.round(width * 0.3 / 2) * 2)), "-frames:v", "1", "-q:v", "4", out);
+  } else {
+    if (kindFromPath(path) === "video") {
+      const m = await probe(path);
+      args.push("-ss", String(((m.duration ?? 0) * 0.4).toFixed(2)));
+    }
+    args.push("-i", path, "-frames:v", "1", "-vf", `scale=${width}:-2:flags=lanczos`, "-q:v", "4", out);
   }
-  args.push("-i", path, "-frames:v", "1", "-vf", `scale=${width}:-2:flags=lanczos`, "-q:v", "4", out);
   const proc = Bun.spawn(args, { stdout: "ignore", stderr: "pipe" });
   if ((await proc.exited) !== 0) throw new Error(`thumbnail failed: ${await new Response(proc.stderr).text()}`);
   return out;

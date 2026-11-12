@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  api, mediaUrl, money, secs, type Clip, type Estimate, type ImageModel, type JsonSchema, type ProjectNode, type TextItem, type VideoModel,
+  api, mediaUrl, money, secs, type Clip, type Estimate, type ImageModel, type JsonSchema, type ProjectNode, type Sound,
+  type SpeechModel, type TextItem, type VideoModel,
 } from "./api";
 import { ConfirmSpend } from "./ConfirmSpend";
+import { Signature } from "./Sig";
 import { outputKind, useStudio } from "./studio";
 
 export function Inspector() {
@@ -14,6 +16,7 @@ export function Inspector() {
     if (node) body = <NodeInspector key={node.id} node={node} />;
   } else if (sel?.kind === "clip") body = <ClipInspector key={`c${sel.index}`} index={sel.index} />;
   else if (sel?.kind === "text") body = <TextInspector key={`t${sel.index}`} index={sel.index} />;
+  else if (sel?.kind === "sound") body = <SoundInspector key={`s${sel.index}`} index={sel.index} />;
   else if (sel?.kind === "music") body = <MusicInspector />;
   return <section className="inspector" aria-label="Settings">{body}</section>;
 }
@@ -78,7 +81,7 @@ const videoPrice = (m: VideoModel) => {
 };
 
 /** When the model changes, move dependent settings onto values the new model supports. */
-function coerceForModel(type: string, params: Record<string, unknown>, vm?: VideoModel, im?: ImageModel): Record<string, unknown> {
+function coerceForModel(type: string, params: Record<string, unknown>, vm?: VideoModel, im?: ImageModel, sm?: SpeechModel): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   const fix = (key: string, allowed: (string | number)[] | null | undefined, prefer?: string | number) => {
     if (!allowed?.length || params[key] === undefined) return;
@@ -93,6 +96,10 @@ function coerceForModel(type: string, params: Record<string, unknown>, vm?: Vide
     fix("aspect_ratio", vm.aspect_ratios, "9:16");
     if (!vm.audio && params.generate_audio !== undefined) patch.generate_audio = null;
     if (params.size !== undefined) patch.size = null;
+  }
+  if (type === "audio.speech" && sm) {
+    // voices are per model: keep the name if the new model has it, otherwise take its first voice
+    if (sm.voices.length ? !sm.voices.includes(String(params.voice)) : params.voice !== undefined) patch.voice = sm.voices[0] ?? null;
   }
   if (type === "image.generate" && im) {
     fix("aspect_ratio", im.aspect_ratios, "9:16");
@@ -153,14 +160,17 @@ function NodeInspector({ node }: { node: ProjectNode }) {
 
   if (!def) return <p className="hint">Unknown node type {node.type}.</p>;
   const props = def.params.properties ?? {};
-  const vm = node.type === "video.generate" ? s.videoModels.find((m) => m.id === draft.model) : undefined;
+  const isVideoNode = node.type === "video.generate" || node.type === "video.avatar";
+  const vm = isVideoNode ? s.videoModels.find((m) => m.id === draft.model) : undefined;
   const im = node.type === "image.generate" ? s.imageModels.find((m) => m.id === draft.model) : undefined;
+  const sm = node.type === "audio.speech" ? s.speechModels.find((m) => m.id === draft.model) : undefined;
   const capabilityOptions = (key: string): (string | number)[] | null => {
     if (vm) {
       if (key === "duration") return vm.durations;
       if (key === "resolution") return vm.resolutions;
       if (key === "aspect_ratio") return vm.aspect_ratios;
     }
+    if (sm && key === "voice" && sm.voices.length) return sm.voices;
     if (im) {
       if (key === "aspect_ratio") return im.aspect_ratios ?? null;
       if (key === "resolution") return im.resolutions ?? null;
@@ -168,7 +178,29 @@ function NodeInspector({ node }: { node: ProjectNode }) {
     return null;
   };
 
-  const hidden = new Set(["size", "take", "seed", "model", "prompt"]);
+  // models offered for this node, with what each costs
+  const modelOptions: { id: string; label: string }[] =
+    node.type === "video.generate" ? s.videoModels.filter((m) => m.durations?.length).map((m) => ({ id: m.id, label: `${m.id}  (${videoPrice(m)})` }))
+    : node.type === "video.avatar" ? s.videoModels.filter((m) => m.id.includes("avatar")).map((m) => ({ id: m.id, label: `${m.id}  (${videoPrice(m)})` }))
+    : node.type === "image.generate" ? s.imageModels.map((m) => ({ id: m.id, label: `${m.id}  (${typeof m.usd_per_image === "number" ? `${money(m.usd_per_image)}/image` : "token priced"})` }))
+    : node.type === "audio.speech" ? s.speechModels.map((m) => ({ id: m.id, label: `${m.id}  (${m.usd_per_1000_characters ? `${money(m.usd_per_1000_characters)} per 1,000 characters` : "free"})` }))
+    : node.type === "audio.music" ? s.musicModels.map((m) => ({ id: m.id, label: `${m.id}  (${typeof m.usd_per_track === "number" ? `${money(m.usd_per_track)}/track` : "see OpenRouter"})` }))
+    : [];
+  if (draft.model && !modelOptions.some((m) => m.id === draft.model)) modelOptions.unshift({ id: String(draft.model), label: String(draft.model) });
+
+  // free text gets a big box at the top; the rest of the fields follow the node's schema
+  const textKey = (["prompt", "text", "script"] as const).find((k) => k in props);
+  const TEXT_LABEL: Record<string, [string, string]> = {
+    "video.generate": ["Prompt", "What happens: action, expression, camera…"],
+    "image.generate": ["Prompt", "What to show, and how to use the reference images…"],
+    "audio.music": ["Prompt", "Genre, mood, tempo, instruments… Add “instrumental, no vocals” for a background track."],
+    "audio.speech": ["What to say", "The exact words to speak."],
+    "video.avatar": ["Script", "The exact words the person says."],
+    "media.text": ["Text", "Your headline. Press Enter for a new line."],
+  };
+  const isTextNode = node.type === "media.text";
+  const hidden = new Set(["size", "take", "seed", "model", "prompt", "text", "script", "voice_id"]);
+  if (isTextNode) for (const k of Object.keys(props)) hidden.add(k);
   if (node.type === "video.generate" && vm && !vm.audio) hidden.add("generate_audio");
   if (node.type === "image.generate" && im && !im.seed) hidden.add("seed");
 
@@ -221,9 +253,11 @@ function NodeInspector({ node }: { node: ProjectNode }) {
         <span className="insp-id">{node.id}</span>
       </header>
 
+      <Signature takes={node.takes} gives={node.gives} />
+
       {out && (
         <dl className="facts">
-          <div><dt>Output</dt><dd className="num">{out.width}×{out.height}{out.duration ? `, ${secs(out.duration)}` : ""}{out.audio ? ", with audio" : ""}</dd></div>
+          <div><dt>Output</dt><dd className="num">{out.kind === "audio" ? `${secs(out.duration ?? 0)} of audio` : `${out.width}×${out.height}${out.duration ? `, ${secs(out.duration)}` : ""}${out.audio ? ", with sound" : ""}`}</dd></div>
           {out.stats?.cost ? <div><dt>Cost</dt><dd className="num cost">{money(out.stats.cost)}</dd></div> : null}
           {out.stats?.seconds && def.paid ? <div><dt>Took</dt><dd className="num">{secs(out.stats.seconds)}</dd></div> : null}
           <div><dt>File</dt><dd><a href={mediaUrl(out.file)} target="_blank" rel="noreferrer">Open</a></dd></div>
@@ -253,20 +287,21 @@ function NodeInspector({ node }: { node: ProjectNode }) {
             <span className="field-label">Model</span>
             <select value={String(draft.model ?? "")} onChange={(e) => {
               const id = e.target.value;
-              set({ model: id, ...coerceForModel(node.type, draft, s.videoModels.find((m) => m.id === id), s.imageModels.find((m) => m.id === id)) });
+              set({
+                model: id,
+                ...coerceForModel(node.type, draft, isVideoNode ? s.videoModels.find((m) => m.id === id) : undefined,
+                  s.imageModels.find((m) => m.id === id), s.speechModels.find((m) => m.id === id)),
+              });
             }}>
-              {node.type === "video.generate"
-                ? s.videoModels.map((m) => <option key={m.id} value={m.id}>{m.id}  ({videoPrice(m)})</option>)
-                : s.imageModels.map((m) => <option key={m.id} value={m.id}>{m.id}  ({typeof m.usd_per_image === "number" ? `${money(m.usd_per_image)}/image` : "token priced"})</option>)}
-              {!s.videoModels.concat(s.imageModels as never).some((m) => m.id === draft.model) && <option value={String(draft.model ?? "")}>{String(draft.model ?? "")}</option>}
+              {modelOptions.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
           </label>
         )}
-        {"prompt" in props && (
-          <TextAreaField label="Prompt" value={draft.prompt} rows={5}
-            placeholder={node.type === "video.generate" ? "What happens: action, expression, camera…" : "What to show, and how to use the reference images…"}
-            onCommit={(v) => set({ prompt: v })} />
+        {textKey && (
+          <TextAreaField label={TEXT_LABEL[node.type]?.[0] ?? label(textKey)} value={draft[textKey]} rows={isTextNode ? 3 : 5}
+            placeholder={TEXT_LABEL[node.type]?.[1]} onCommit={(v) => set({ [textKey]: v })} />
         )}
+        {isTextNode && <TextStyleFields t={draft as Partial<TextItem>} update={(patch) => set(patch)} />}
         {Object.entries(props).filter(([k]) => !hidden.has(k)).map(([k, sch]) => field(k, sch))}
         {def.paid && (
           <details className="advanced">
@@ -356,6 +391,22 @@ function ClipInspector({ index }: { index: number }) {
 
 const FONTS = ["Avenir Next", "Helvetica Neue", "SF Pro", "Arial Black", "Impact", "Futura", "Georgia", "Didot"];
 
+/** Look of a piece of text: shared by timeline texts and the "Add text" node. null clears a setting. */
+function TextStyleFields({ t, update }: { t: Partial<TextItem>; update(patch: Partial<Record<keyof TextItem, unknown>>): void }) {
+  return (
+    <>
+      <SelectField label="Position" value={t.position} options={["top", "center", "bottom"]} labels={{ top: "Top", center: "Center", bottom: "Bottom" }} onChange={(v) => update({ position: v })} />
+      <NumberField label="Size" value={t.size ?? 76} min={8} step={2} onCommit={(v) => update({ size: v })} />
+      <SelectField label="Font" value={t.font} options={FONTS} onChange={(v) => update({ font: v })} />
+      <SelectField label="Weight" value={t.weight} options={[400, 500, 600, 700, 800, 900]} onChange={(v) => update({ weight: v === null ? null : Number(v) })} />
+      <SelectField label="Align" value={t.align} options={["left", "center", "right"]} labels={{ left: "Left", center: "Center", right: "Right" }} onChange={(v) => update({ align: v })} />
+      <label className="field"><span className="field-label">Color</span><input type="color" value={t.color ?? "#ffffff"} onChange={(e) => update({ color: e.target.value })} /></label>
+      <label className="field check"><input type="checkbox" checked={t.stroke !== "none"} onChange={(e) => update({ stroke: e.target.checked ? null : "none" })} /><span>Outline</span></label>
+      <label className="field check"><input type="checkbox" checked={!!t.box} onChange={(e) => update({ box: e.target.checked ? "#000000b3" : null, stroke: e.target.checked ? "none" : null })} /><span>Background box</span></label>
+    </>
+  );
+}
+
 function TextInspector({ index }: { index: number }) {
   const s = useStudio();
   const save = useTimelineSave();
@@ -374,16 +425,44 @@ function TextInspector({ index }: { index: number }) {
         <TextAreaField label="Text" value={t.text} rows={3} onCommit={(v) => v.trim() && void update({ text: v })} />
         <NumberField label="From" suffix="s" value={t.start} min={0} step={0.1} onCommit={(v) => void update({ start: v ?? 0 })} />
         <NumberField label="To" suffix="s" value={t.end} min={0.1} step={0.1} onCommit={(v) => v !== null && void update({ end: v })} />
-        <SelectField label="Position" value={t.position} options={["top", "center", "bottom"]} labels={{ top: "Top", center: "Center", bottom: "Bottom" }} onChange={(v) => void update({ position: v })} />
-        <NumberField label="Size" value={t.size ?? 76} min={8} step={2} onCommit={(v) => void update({ size: v })} />
-        <SelectField label="Font" value={t.font} options={FONTS} onChange={(v) => void update({ font: v })} />
-        <SelectField label="Weight" value={t.weight} options={[400, 500, 600, 700, 800, 900]} onChange={(v) => void update({ weight: v === null ? null : Number(v) })} />
-        <label className="field"><span className="field-label">Color</span><input type="color" value={t.color ?? "#ffffff"} onChange={(e) => void update({ color: e.target.value })} /></label>
-        <label className="field check"><input type="checkbox" checked={t.stroke !== "none"} onChange={(e) => void update({ stroke: e.target.checked ? null : "none" })} /><span>Outline</span></label>
-        <label className="field check"><input type="checkbox" checked={!!t.box} onChange={(e) => void update({ box: e.target.checked ? "#000000b3" : null, stroke: e.target.checked ? "none" : null })} /><span>Background box</span></label>
+        <TextStyleFields t={t} update={(patch) => void update(patch)} />
       </div>
       <div className="button-row">
         <button type="button" className="btn ghost small danger" onClick={() => void save({ texts: texts.filter((_, i) => i !== index) }).then(() => s.select(null))}>Remove text</button>
+      </div>
+    </div>
+  );
+}
+
+function SoundInspector({ index }: { index: number }) {
+  const s = useStudio();
+  const save = useTimelineSave();
+  const sounds = s.project.timeline.audio ?? [];
+  const sound = sounds[index];
+  if (!sound) return <p className="hint">That sound is no longer on the timeline.</p>;
+  const full = s.project.nodes.find((n) => n.id === sound.node)?.output?.duration;
+  const update = (patch: Partial<Record<keyof Sound, number | null>>) => {
+    const next: Record<string, unknown> = { ...sound };
+    for (const [k, v] of Object.entries(patch)) { if (v === null || v === undefined) delete next[k]; else next[k] = v; }
+    return save({ audio: sounds.map((x, i) => (i === index ? (next as unknown as Sound) : x)) });
+  };
+  return (
+    <div className="node-inspector">
+      <header className="insp-head cat-sound"><h2>Sound {index + 1} of {sounds.length}</h2>
+        <button type="button" className="insp-id link" onClick={() => s.select({ kind: "node", id: sound.node })}>{sound.node}</button>
+      </header>
+      <div className="fields">
+        <NumberField label="Starts at" suffix="s" value={sound.start} min={0} step={0.1} onCommit={(v) => void update({ start: v ?? 0 })} />
+        <label className="field">
+          <span className="field-label">Volume <span className="num">{Math.round((sound.volume ?? 1) * 100)}%</span></span>
+          <input type="range" min={0} max={2} step={0.05} defaultValue={sound.volume ?? 1} onPointerUp={(e) => void update({ volume: Number((e.target as HTMLInputElement).value) })} onKeyUp={(e) => void update({ volume: Number((e.target as HTMLInputElement).value) })} />
+        </label>
+        <NumberField label="Skip the first" suffix="s" value={sound.in} min={0} max={full} step={0.1} onCommit={(v) => void update({ in: v || null })} />
+        <NumberField label="Stop at" suffix="s" value={sound.out ?? (full ? Number(full.toFixed(2)) : undefined)} min={0} max={full} step={0.1}
+          onCommit={(v) => void update({ out: v === null || (full && v >= full) ? null : v })} />
+      </div>
+      <div className="button-row">
+        <button type="button" className="btn ghost small danger" onClick={() => void save({ audio: sounds.filter((_, i) => i !== index) }).then(() => s.select(null))}>Remove from timeline</button>
       </div>
     </div>
   );
@@ -393,24 +472,47 @@ function MusicInspector() {
   const s = useStudio();
   const save = useTimelineSave();
   const m = s.project.timeline.music;
-  const audio = s.assets.filter((a) => a.kind === "audio");
+  const files = s.assets.filter((a) => a.kind === "audio");
+  const nodes = s.project.nodes.filter((n) => n.kind === "audio" && n.type !== "media.load");
+  // one list for both sources: generated music nodes first, then uploaded files
+  const options = [...nodes.map((n) => `node:${n.id}`), ...files.map((a) => `file:${a.path}`)];
+  const labels = Object.fromEntries([
+    ...nodes.map((n) => [`node:${n.id}`, `${n.id} (${n.status === "ready" ? "generated" : "not generated yet"})`]),
+    ...files.map((a) => [`file:${a.path}`, a.path.replace("assets/", "")]),
+  ]);
+  const current = m?.node ? `node:${m.node}` : m?.path ? `file:${m.path}` : undefined;
+  const hasVoice = (s.project.timeline.audio ?? []).length > 0;
   const update = (patch: Record<string, unknown>) => {
     const next: Record<string, unknown> = { ...(m ?? {}) };
     for (const [k, v] of Object.entries(patch)) { if (v === null || v === undefined) delete next[k]; else next[k] = v; }
-    return save({ music: next.path ? (next as never) : null });
+    return save({ music: next.path || next.node ? (next as never) : null });
   };
   return (
     <div className="node-inspector">
-      <header className="insp-head cat-music"><h2>Music</h2></header>
+      <header className="insp-head cat-music"><h2>Music</h2>
+        {m?.node && <button type="button" className="insp-id link" onClick={() => s.select({ kind: "node", id: m.node! })}>{m.node}</button>}
+      </header>
       <div className="fields">
-        <SelectField label="Track" value={m?.path} options={audio.map((a) => a.path)} labels={Object.fromEntries(audio.map((a) => [a.path, a.path.replace("assets/", "")]))}
-          allowDefault={false} onChange={(v) => void update({ path: v })} />
-        {!audio.length && <p className="hint">Upload an audio file in Your media to use it here.</p>}
+        <label className="field wide">
+          <span className="field-label">Track</span>
+          <select value={current ?? ""} onChange={(e) => {
+            const v = e.target.value;
+            void update(v.startsWith("node:") ? { node: v.slice(5), path: null } : { path: v.slice(5), node: null });
+          }}>
+            {!current && <option value="">Choose a track</option>}
+            {options.map((o) => <option key={o} value={o}>{labels[o]}</option>)}
+          </select>
+        </label>
+        {!options.length && <p className="hint field wide">Add a Generate music node, or upload an audio file in Your media.</p>}
         {m && (
           <>
             <label className="field wide">
               <span className="field-label">Volume <span className="num">{Math.round((m.volume ?? 0.8) * 100)}%</span></span>
               <input type="range" min={0} max={2} step={0.05} defaultValue={m.volume ?? 0.8} onPointerUp={(e) => void update({ volume: Number((e.target as HTMLInputElement).value) })} onKeyUp={(e) => void update({ volume: Number((e.target as HTMLInputElement).value) })} />
+            </label>
+            <label className="field check wide" title={hasVoice ? undefined : "Takes effect once there is a clip on the Sound track"}>
+              <input type="checkbox" checked={m.duck ?? true} onChange={(e) => void update({ duck: e.target.checked ? null : false })} />
+              <span>Turn the music down while the Sound track plays</span>
             </label>
             <NumberField label="Start song at" suffix="s" value={m.offset} min={0} step={0.5} onCommit={(v) => void update({ offset: v })} />
             <NumberField label="Fade in" suffix="s" value={m.fadeIn ?? 0.3} min={0} step={0.1} onCommit={(v) => void update({ fadeIn: v })} />

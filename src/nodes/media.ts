@@ -6,15 +6,17 @@ import type { NodeDef } from "../core/types.ts";
 // ------------------------------------------------------------------ media.load
 
 const LoadParams = z.object({
-  path: z.string().describe("image or video file, relative to the project root (usually assets/<file>)"),
+  path: z.string().describe("image, video or audio file, relative to the project root (usually assets/<file>)"),
 }).strict();
 
 export const load: NodeDef<z.infer<typeof LoadParams>> = {
   type: "media.load",
   title: "Load media",
-  description: "Loads an image or video file from disk (see list_assets). Starting point for most graphs.",
+  description: "Loads an image, video or audio file from disk (see list_assets). Starting point for most graphs.",
   category: "source",
   version: 1,
+  io: { takes: [], gives: ["image", "video", "audio"] },
+  output: ({ path }) => kindFromPath(path),
   inputs: {},
   params: LoadParams,
   cache: false,
@@ -22,9 +24,6 @@ export const load: NodeDef<z.infer<typeof LoadParams>> = {
     const f = Bun.file(resolve(path));
     if (!(await f.exists())) throw new Error(`media.load: file not found: ${path}`);
     return new Bun.CryptoHasher("sha256").update(await f.arrayBuffer()).digest("hex");
-  },
-  validate({ path }) {
-    if (kindFromPath(path) === "audio") throw new Error("media.load takes images or videos; put music on the timeline instead");
   },
   run: async ({ path }) => probe(resolve(path)),
 };
@@ -60,6 +59,8 @@ export const fit: NodeDef<z.infer<typeof FitParams>> = {
     "(e.g. 720x1280), to letterbox a 9:16 frame into 16:9 for 16:9-only video models, or to crop a model's output back.",
   category: "filter",
   version: 1,
+  io: { takes: [["image", "video"]], gives: "same" },
+  output: (_p, inputs) => inputs.media ?? null,
   inputs: { media: { kind: ["image", "video"] } },
   params: FitParams,
   async run(p, { media }, ctx) {
@@ -115,6 +116,8 @@ export const adjust: NodeDef<z.infer<typeof AdjustParams>> = {
   description: "Brightness, contrast, saturation, gamma and tone-curve presets for an image or video. Free and local.",
   category: "filter",
   version: 1,
+  io: { takes: [["image", "video"]], gives: "same" },
+  output: (_p, inputs) => inputs.media ?? null,
   inputs: { media: { kind: ["image", "video"] } },
   params: AdjustParams,
   async run(p, { media }, ctx) {

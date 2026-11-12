@@ -1,4 +1,4 @@
-import { mediaUrl, money, secs, type Kind } from "./api";
+import { mediaUrl, money, secs, thumbUrl, type Kind } from "./api";
 import { useStudio } from "./studio";
 
 export function Preview() {
@@ -6,7 +6,11 @@ export function Preview() {
   const { project, selection, previewMode } = s;
   const fmt = project.format;
 
-  const nodeId = selection?.kind === "node" ? selection.id : selection?.kind === "clip" ? project.timeline.clips[selection.index]?.node : undefined;
+  const nodeId = selection?.kind === "node" ? selection.id
+    : selection?.kind === "clip" ? project.timeline.clips[selection.index]?.node
+    : selection?.kind === "sound" ? project.timeline.audio?.[selection.index]?.node
+    : selection?.kind === "music" ? project.timeline.music?.node
+    : undefined;
   const node = nodeId ? project.nodes.find((n) => n.id === nodeId) : undefined;
 
   let media: { file: string; kind: Kind; version?: number } | null = null;
@@ -19,11 +23,8 @@ export function Preview() {
   } else if (node?.output) {
     media = { file: node.output.file, kind: node.output.kind };
     const o = node.output;
-    caption = `${node.id}, ${o.width}×${o.height}${o.duration ? `, ${secs(o.duration)}` : ""}${o.stats?.cost ? `, ${money(o.stats.cost)}` : ""}`;
-  } else if (node?.type === "media.load" && node.params.path) {
-    const path = String(node.params.path);
-    media = { file: path, kind: /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(path) ? "image" : "video" };
-    caption = path.replace("assets/", "");
+    const size = o.kind === "audio" ? "audio" : `${o.width}×${o.height}`;
+    caption = `${node.id}, ${size}${o.duration ? `, ${secs(o.duration)}` : ""}${o.stats?.cost ? `, ${money(o.stats.cost)}` : ""}`;
   }
 
   const empty = previewMode === "reel"
@@ -40,7 +41,14 @@ export function Preview() {
         {media ? (
           media.kind === "video"
             ? <video key={media.file + (media.version ?? "")} src={mediaUrl(media.file, media.version)} controls playsInline loop autoPlay muted={previewMode !== "reel"} />
-            : <img src={mediaUrl(media.file)} alt={caption} />
+            : media.kind === "audio"
+              ? (
+                <div className="frame-audio">
+                  <img src={thumbUrl(media.file, 480)} alt="" />
+                  <audio key={media.file} src={mediaUrl(media.file)} controls />
+                </div>
+              )
+              : <img src={mediaUrl(media.file)} alt={caption} />
         ) : <p className="frame-empty">{empty}</p>}
       </div>
       <p className="preview-caption num">{caption}</p>

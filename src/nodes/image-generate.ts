@@ -5,7 +5,7 @@ import { fileToDataUrl, generateImage, imageModel, imagePrice } from "../provide
 
 const Params = z.object({
   model: z.string().describe("OpenRouter image model id (list_models kind=image). Cheap default: bytedance-seed/seedream-5-0-flash"),
-  prompt: z.string().min(1).describe("what to generate; when references are connected, say how to use them (e.g. 'the man from the reference image, sitting in a cafe')"),
+  prompt: z.string().describe("what to generate; when references are connected, say how to use them (e.g. 'the man from the reference image, sitting in a cafe')"),
   aspect_ratio: z.string().optional().describe('e.g. "9:16" for reels'),
   resolution: z.string().optional().describe('model-specific tier, e.g. "1K" or "2K"'),
   seed: z.number().int().optional(),
@@ -41,10 +41,14 @@ export const imageGenerate: NodeDef<P> = {
   category: "generate",
   paid: true,
   version: 1,
+  io: { takes: ["text", "image"], gives: ["image"] },
+  textParams: ["prompt"],
+  output: () => "image",
   inputs: Object.fromEntries(REFS.map((r) => [r, { kind: "image" as const, optional: true, description: "reference image" }])),
   params: Params,
 
-  async validate(p) {
+  async validate(p, _inputs, running) {
+    if (running && !p.prompt.trim()) throw new Error("Write a prompt first.");
     const m = await imageModel(p.model);
     checkEnum(m, "aspect_ratio", p.aspect_ratio);
     checkEnum(m, "resolution", p.resolution);

@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type {
-  Asset, Estimate, ImageModel, Kind, NodeType, Project, ProjectNode, RunSummary, VideoModel,
+  Asset, Estimate, ImageModel, Kind, MusicModel, NodeType, Project, ProjectNode, RunSummary, SpeechModel, VideoModel,
 } from "./api";
 import { api } from "./api";
 
@@ -8,6 +8,7 @@ export type Selection =
   | { kind: "node"; id: string }
   | { kind: "clip"; index: number }
   | { kind: "text"; index: number }
+  | { kind: "sound"; index: number }
   | { kind: "music" }
   | null;
 
@@ -16,6 +17,8 @@ export interface StudioCtx {
   types: Record<string, NodeType>;
   videoModels: VideoModel[];
   imageModels: ImageModel[];
+  speechModels: SpeechModel[];
+  musicModels: MusicModel[];
   assets: Asset[];
   selection: Selection;
   select(s: Selection): void;
@@ -45,11 +48,19 @@ export function useStudio(): StudioCtx {
 
 export const DEFAULT_VIDEO_MODEL = "google/veo-3.1-lite";
 export const DEFAULT_IMAGE_MODEL = "bytedance-seed/seedream-5-0-flash";
+export const DEFAULT_SPEECH_MODEL = "elevenlabs/eleven-v4-turbo";
+export const DEFAULT_MUSIC_MODEL = "google/lyria-3-clip-preview";
+export const DEFAULT_AVATAR_MODEL = "heygen/avatar-iv";
 
 export function defaultParams(type: string): Record<string, unknown> {
   switch (type) {
     case "media.fit": return { width: 720, height: 1280, mode: "cover" };
     case "media.adjust": return {};
+    case "media.text": return { text: "", position: "top" };
+    case "video.avatar":
+      return { model: DEFAULT_AVATAR_MODEL, script: "", voice: "Andrew (English, male)", resolution: "720p", aspect_ratio: "9:16" };
+    case "audio.speech": return { model: DEFAULT_SPEECH_MODEL, text: "", voice: "george" };
+    case "audio.music": return { model: DEFAULT_MUSIC_MODEL, prompt: "" };
     case "image.generate": return { model: DEFAULT_IMAGE_MODEL, prompt: "", aspect_ratio: "9:16" };
     case "video.generate":
       return { model: DEFAULT_VIDEO_MODEL, prompt: "", duration: 4, resolution: "720p", aspect_ratio: "9:16", generate_audio: false };
@@ -58,7 +69,8 @@ export function defaultParams(type: string): Record<string, unknown> {
 }
 
 const BASE: Record<string, string> = {
-  "media.fit": "frame", "media.adjust": "adjust", "image.generate": "image", "video.generate": "video",
+  "media.fit": "frame", "media.adjust": "adjust", "media.text": "text", "image.generate": "image",
+  "video.generate": "video", "video.avatar": "talk", "audio.speech": "voice", "audio.music": "music",
 };
 
 export function newNodeId(project: Project, base: string): string {
@@ -75,21 +87,19 @@ export function idBaseFor(type: string, assetPath?: string): string {
   return BASE[type] ?? type.split(".").pop()!;
 }
 
-/** Output kind of a node, known or inferred from its type and upstream. */
-export function outputKind(project: Project, id: string, seen = new Set<string>()): Kind | null {
-  const n = project.nodes.find((x) => x.id === id);
-  if (!n) return null;
-  if (n.output) return n.output.kind;
-  if (n.type === "media.load") return /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(String(n.params.path ?? "")) ? "image" : "video";
-  if (n.type === "image.generate") return "image";
-  if (n.type === "video.generate") return "video";
-  const src = n.inputs.media;
-  if (!src || seen.has(src)) return null;
-  seen.add(src);
-  return outputKind(project, src, seen);
+/** Kind of media a node gives; the server works it out from the graph, before anything runs. */
+export function outputKind(project: Project, id: string): Kind | null {
+  return project.nodes.find((x) => x.id === id)?.kind ?? null;
 }
 
-const PORTS: Record<string, number> = { "media.fit": 1, "media.adjust": 1, "image.generate": 4, "video.generate": 2 };
+/** Whether a node's result can be heard: audio, or a video with sound. */
+export function hasSound(n: ProjectNode): boolean {
+  return n.kind === "audio" || (n.kind === "video" && n.gives.includes("audio"));
+}
+
+const PORTS: Record<string, number> = {
+  "media.fit": 1, "media.adjust": 1, "media.text": 1, "image.generate": 4, "video.generate": 5, "video.avatar": 1, "audio.speech": 1,
+};
 
 /** Left-to-right layered layout for nodes that have no saved position (e.g. added by the AI). */
 export function autoLayout(project: Project): Record<string, { x: number; y: number }> {
@@ -111,7 +121,8 @@ export function autoLayout(project: Project): Record<string, { x: number; y: num
     const col = d(n.id);
     const y = colY.get(col) ?? 40;
     out[n.id] = { x: 40 + col * 300, y };
-    colY.set(col, y + 300 + Math.max(Object.keys(n.inputs).length, PORTS[n.type] ?? 0) * 23 + 40);
+    const media = n.kind === "audio" ? 80 : 180;
+    colY.set(col, y + 150 + media + Math.max(Object.keys(n.inputs).length, PORTS[n.type] ?? 0) * 23 + 40);
   }
   return out;
 }
@@ -127,14 +138,24 @@ export function nodeSummary(n: ProjectNode): string {
       return parts.join(", ") || "no changes yet";
     }
     case "image.generate":
-    case "video.generate": {
+    case "video.generate":
+    case "audio.music": {
       const model = String(p.model ?? "").split("/").pop();
       const prompt = String(p.prompt ?? "").trim();
-      return `${model}${prompt ? `: ${prompt.slice(0, 80)}${prompt.length > 80 ? "…" : ""}` : ""}`;
+      return `${model}${prompt ? `: ${short(prompt)}` : ""}`;
+    }
+    case "media.text": return String(p.text ?? "").trim() ? `“${short(String(p.text).replace(/\n/g, " "))}”` : "no text yet";
+    case "audio.speech":
+    case "video.avatar": {
+      const voice = String(p.voice ?? "").split(" (")[0];
+      const said = String(p.text ?? p.script ?? "").trim();
+      return said ? `${voice ? `${voice}: ` : ""}“${short(said)}”` : "nothing to say yet";
     }
     default: return "";
   }
 }
+
+const short = (s: string) => `${s.slice(0, 80)}${s.length > 80 ? "…" : ""}`;
 
 // ------------------------------------------------------------ templates
 
@@ -181,6 +202,38 @@ export const TEMPLATES: Template[] = [
           params: { ...defaultParams("image.generate"), prompt: "The person from the reference image, " },
         },
         { id: video, type: "video.generate", params: defaultParams("video.generate"), inputs: { firstFrame: image } },
+      ];
+    },
+  },
+  {
+    id: "talking-photo",
+    title: "Make a photo talk",
+    description: "Photo, cropped to 9:16, saying exactly your script with lip sync.",
+    needs: "image",
+    build(project, asset): NewNode[] {
+      const load = newNodeId(project, idBaseFor("media.load", asset));
+      const frame = newNodeId(project, "frame");
+      const talk = newNodeId(project, "talk");
+      return [
+        { id: load, type: "media.load", params: { path: asset }, inputs: {} },
+        { id: frame, type: "media.fit", params: defaultParams("media.fit"), inputs: { media: load } },
+        { id: talk, type: "video.avatar", params: defaultParams("video.avatar"), inputs: { photo: frame } },
+      ];
+    },
+  },
+  {
+    id: "still-ad",
+    title: "Still ad with a headline",
+    description: "Photo, cropped to a 4:5 feed post, with a headline on top. No AI cost.",
+    needs: "image",
+    build(project, asset): NewNode[] {
+      const load = newNodeId(project, idBaseFor("media.load", asset));
+      const frame = newNodeId(project, "post");
+      const text = newNodeId(project, "headline");
+      return [
+        { id: load, type: "media.load", params: { path: asset }, inputs: {} },
+        { id: frame, type: "media.fit", params: { width: 1080, height: 1350, mode: "cover" }, inputs: { media: load } },
+        { id: text, type: "media.text", params: { text: "Your headline", position: "top" }, inputs: { media: frame } },
       ];
     },
   },

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, secs, stripUrl, thumbUrl, type Clip } from "./api";
-import { outputKind, useStudio } from "./studio";
+import { hasSound, outputKind, useStudio } from "./studio";
 
 const LANE_H = 56;
 
@@ -9,7 +9,7 @@ export function Timeline() {
   const { project } = s;
   const tl = project.timeline;
   const [px, setPx] = useState(() => Number(localStorage.getItem("tl-zoom")) || 90);
-  const [adding, setAdding] = useState<DOMRect | null>(null);
+  const [adding, setAdding] = useState<{ rect: DOMRect; lane: "video" | "sound" } | null>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   useEffect(() => localStorage.setItem("tl-zoom", String(px)), [px]);
 
@@ -31,7 +31,14 @@ export function Timeline() {
   });
   const total = t;
   const longestText = Math.max(0, ...tl.texts.map((x) => x.end));
-  const span = Math.max(total, longestText, 8) + 2;
+  const sounds = (tl.audio ?? []).map((a, i) => {
+    const node = project.nodes.find((n) => n.id === a.node);
+    const full = node?.output?.duration;
+    const dur = Math.max(0.2, Math.min(a.out ?? full ?? 3, full ?? Infinity) - (a.in ?? 0));
+    return { a, i, node, dur };
+  });
+  const lastSound = Math.max(0, ...sounds.map((x) => x.a.start + x.dur));
+  const span = Math.max(total, longestText, lastSound, 8) + 2;
   const sel = s.selection;
 
   const addClip = (nodeId: string) => {
@@ -39,6 +46,12 @@ export function Timeline() {
     const kind = outputKind(project, nodeId);
     const clip: Clip = kind === "image" ? { node: nodeId, duration: 3 } : { node: nodeId };
     void save({ clips: [...tl.clips, clip] }).then((r) => r && s.select({ kind: "clip", index: tl.clips.length }));
+  };
+  const addSound = (nodeId: string) => {
+    setAdding(null);
+    // after the last sound, so a new line doesn't talk over the previous one
+    const start = Number(lastSound.toFixed(1));
+    void save({ audio: [...(tl.audio ?? []), { node: nodeId, start }] }).then((r) => r && s.select({ kind: "sound", index: sounds.length }));
   };
   const addText = () => {
     const start = tl.texts.length ? Number(Math.min(Math.max(0, total - 2), tl.texts.at(-1)!.end).toFixed(1)) : 0;
@@ -57,6 +70,7 @@ export function Timeline() {
     const k = outputKind(project, n.id);
     return k === "video" || k === "image";
   });
+  const soundCandidates = project.nodes.filter(hasSound);
 
   return (
     <section className="timeline" aria-label="Timeline">
@@ -109,10 +123,10 @@ export function Timeline() {
                 );
               })}
               <div className="lane-add" style={{ left: total * px + 8 }}>
-                <button type="button" className="add-btn" aria-expanded={!!adding} aria-label="Add a clip"
-                  onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setAdding((a) => (a ? null : r)); }}>+</button>
-                {adding && (
-                  <AddMenu anchor={adding} onClose={() => setAdding(null)}>
+                <button type="button" className="add-btn" aria-expanded={adding?.lane === "video"} aria-label="Add a clip"
+                  onClick={(e) => { const rect = e.currentTarget.getBoundingClientRect(); setAdding((a) => (a ? null : { rect, lane: "video" })); }}>+</button>
+                {adding?.lane === "video" && (
+                  <AddMenu anchor={adding.rect} onClose={() => setAdding(null)}>
                     {candidates.length ? candidates.map((n) => (
                       <button key={n.id} type="button" onClick={() => addClip(n.id)}>
                         {n.output || n.type === "media.load" ? <img src={thumbUrl(n.output?.file ?? String(n.params.path), 60)} alt="" /> : <span className="menu-ph" />}
@@ -141,12 +155,40 @@ export function Timeline() {
           </div>
 
           <div className="track">
+            <span className="track-label">Sound</span>
+            <div className="lane text-lane">
+              {sounds.map(({ a, i, node, dur }) => (
+                <button key={i} type="button" className={`sound-item ${sel?.kind === "sound" && sel.index === i ? "is-selected" : ""} ${node?.output ? "" : "pending"}`}
+                  style={{ left: a.start * px, width: Math.max(16, dur * px - 2), ...(node?.output ? { backgroundImage: `url("${thumbUrl(node.output.file, 480)}")` } : {}) }}
+                  onClick={() => s.select({ kind: "sound", index: i })} title={`${a.node}, starts at ${secs(a.start)}`}>
+                  <span className="clip-label">{a.node}</span>
+                </button>
+              ))}
+              <div className="lane-add small" style={{ left: lastSound * px + 8 }}>
+                <button type="button" className="add-btn small" aria-expanded={adding?.lane === "sound"} aria-label="Add a sound"
+                  onClick={(e) => { const rect = e.currentTarget.getBoundingClientRect(); setAdding((x) => (x ? null : { rect, lane: "sound" })); }}>+</button>
+                {adding?.lane === "sound" && (
+                  <AddMenu anchor={adding.rect} onClose={() => setAdding(null)}>
+                    {soundCandidates.length ? soundCandidates.map((n) => (
+                      <button key={n.id} type="button" onClick={() => addSound(n.id)}>
+                        <span className="menu-ph" />
+                        <span>{n.id}</span>
+                        <span className="muted">{n.output?.duration ? secs(n.output.duration) : "not generated"}</span>
+                      </button>
+                    )) : <p className="hint">Add a Text to speech node, or drop a recording onto the canvas first.</p>}
+                  </AddMenu>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="track">
             <span className="track-label">Music</span>
             <div className="lane music-lane">
               {tl.music ? (
                 <button type="button" className={`music-item ${sel?.kind === "music" ? "is-selected" : ""}`} style={{ left: 0, width: Math.max(40, total * px - 2) }}
                   onClick={() => s.select({ kind: "music" })}>
-                  ♪ {tl.music.path.split("/").pop()}
+                  ♪ {tl.music.node ?? tl.music.path?.split("/").pop()}
                 </button>
               ) : (
                 <button type="button" className="add-btn small" style={{ left: 8 }} onClick={() => s.select({ kind: "music" })} aria-label="Add music">+</button>

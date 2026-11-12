@@ -1,15 +1,19 @@
 import type { z } from "zod";
 
-export type MediaKind = "image" | "video";
+export type MediaKind = "image" | "video" | "audio";
+/** What a node can take or give: a media kind, or free text typed into the node (prompt, script). */
+export type DataKind = MediaKind | "text";
 
 /** A piece of media produced or loaded by a node. Always a file on disk. */
 export interface Media {
   kind: MediaKind;
   path: string;
+  /** Pixels; 0 for audio. */
   width: number;
   height: number;
-  /** Seconds, videos only. */
+  /** Seconds, videos and audio. */
   duration?: number;
+  /** Videos: has a soundtrack. */
   hasAudio?: boolean;
   /** How this output was made: USD spent and wall-clock seconds (generated nodes). */
   stats?: { cost?: number; seconds?: number };
@@ -37,6 +41,17 @@ export interface NodeDef<P = any> {
   /** Shown to the AI (MCP) and in the UI. Say what it does and when to use it. */
   description: string;
   category: "source" | "generate" | "filter";
+  /**
+   * What this node type can take and give, shown in the library and to the AI
+   * (e.g. image + text → video + audio). A nested list means "one of these".
+   */
+  io: { takes: (DataKind | DataKind[])[]; gives: DataKind[] | "same" };
+  /** Params that hold free text the node reads (prompt, script): the "text" in its signature. May depend on what is connected. */
+  textParams?: string[] | ((inputs: Record<string, string>) => string[]);
+  /** Kind of media this node gives, known before it runs. `inputs`: the kind arriving on each connected input. */
+  output(params: P, inputs: Record<string, MediaKind>): MediaKind | null;
+  /** Videos: whether the result has a soundtrack. Omitted = same as the "media" input. */
+  sound?(params: P): boolean;
   /** Running this node can spend money. */
   paid?: boolean;
   /** Bump when the implementation changes output, to invalidate old cache entries. */
@@ -48,8 +63,12 @@ export interface NodeDef<P = any> {
   cache?: boolean;
   /** Extra cache-key material beyond params and inputs, e.g. a source file's content hash. */
   identity?(params: P): Promise<string> | string;
-  /** Async checks (e.g. against model capabilities); runs before anything executes. */
-  validate?(params: P): Promise<void> | void;
+  /**
+   * Async checks (e.g. against model capabilities). `inputs`: input name → connected node id.
+   * `running` is false while the node is only being edited, so a node with its text still empty
+   * can be added and filled in; it is true when the node is about to run.
+   */
+  validate?(params: P, inputs: Record<string, string>, running: boolean): Promise<void> | void;
   /** Best-effort USD estimate; null when unknown. */
   estimateCost?(params: P): Promise<number | null> | number | null;
   run(params: P, inputs: Record<string, Media>, ctx: NodeContext): Promise<Media>;

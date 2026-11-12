@@ -36,17 +36,28 @@ export const TextSchema = z.object({
   fade: z.number().min(0).max(2).optional().describe("fade in/out seconds (default 0.15)"),
 }).strict();
 
+export const AudioClipSchema = z.object({
+  node: z.string().describe("id of a node that gives audio (text to speech, a loaded recording, music) or a video whose sound to use"),
+  start: z.number().min(0).describe("seconds from the start of the piece where this sound begins"),
+  in: z.number().min(0).optional().describe("start offset into the sound in seconds (default 0)"),
+  out: z.number().positive().optional().describe("end offset into the sound in seconds (default: its end)"),
+  volume: z.number().min(0).max(2).optional().describe("default 1"),
+}).strict();
+
 export const MusicSchema = z.object({
-  path: z.string().describe("audio file path relative to the project root, usually assets/<file>"),
+  path: z.string().optional().describe("audio file path relative to the project root, usually assets/<file>. Give this or node"),
+  node: z.string().optional().describe("id of a node that gives audio, e.g. generated music. Give this or path"),
+  duck: z.boolean().optional().describe("lower the music while sound-track clips (voiceover) play (default true)"),
   offset: z.number().min(0).optional().describe("start this many seconds into the song (default 0)"),
   volume: z.number().min(0).max(2).optional().describe("default 0.8"),
   fadeIn: z.number().min(0).optional().describe("seconds (default 0.3)"),
   fadeOut: z.number().min(0).optional().describe("seconds (default 1.0)"),
-}).strict();
+}).strict().refine((m) => !!m.path !== !!m.node, "music needs either path or node, not both");
 
 export const TimelineSchema = z.object({
   clips: z.array(ClipSchema).describe("clips in playback order; hard cuts between them"),
   texts: z.array(TextSchema).describe("text overlays; may overlap clips and each other"),
+  audio: z.array(AudioClipSchema).optional().describe("sound track: voiceover and other sounds placed at a time; they may overlap"),
   music: MusicSchema.nullable().optional().describe("one background track, looped/trimmed to the reel length"),
   clipVolume: z.number().min(0).max(2).optional().describe("volume of the clips' own audio (default 1)"),
 });

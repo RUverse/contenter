@@ -1,7 +1,8 @@
 import { ReactFlowProvider } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  api, money, type Asset, type Estimate, type ImageModel, type NodeType, type Project, type RunSummary, type VideoModel,
+  api, money, type Asset, type Estimate, type ImageModel, type MusicModel, type NodeType, type Project, type RunSummary,
+  type SpeechModel, type VideoModel,
 } from "./api";
 import { Canvas } from "./Canvas";
 import { Inspector } from "./Inspector";
@@ -20,6 +21,8 @@ export function App() {
   const [types, setTypes] = useState<Record<string, NodeType>>({});
   const [videoModels, setVideoModels] = useState<VideoModel[]>([]);
   const [imageModels, setImageModels] = useState<ImageModel[]>([]);
+  const [speechModels, setSpeechModels] = useState<SpeechModel[]>([]);
+  const [musicModels, setMusicModels] = useState<MusicModel[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [selection, setSelection] = useState<Selection>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -52,6 +55,8 @@ export function App() {
     api.nodeTypes().then((t) => setTypes(Object.fromEntries(t.map((x) => [x.type, x]))));
     api.videoModels().then(setVideoModels).catch(() => {});
     api.imageModels().then(setImageModels).catch(() => {});
+    api.speechModels().then(setSpeechModels).catch(() => {});
+    api.musicModels().then(setMusicModels).catch(() => {});
   }, []);
 
   const refreshAssets = useCallback(() => { api.assets().then(setAssets).catch(() => {}); }, []);
@@ -127,9 +132,9 @@ export function App() {
   }, [project]);
 
   const ctx = useMemo<StudioCtx | null>(() => project && {
-    project, types, videoModels, imageModels, assets, selection, select: setSelection, runs,
+    project, types, videoModels, imageModels, speechModels, musicModels, assets, selection, select: setSelection, runs,
     previewMode, setPreviewMode, reelVersion, refresh, refreshAssets, notify, act, run, nextPosition,
-  }, [project, types, videoModels, imageModels, assets, selection, runs, previewMode, reelVersion, refresh, refreshAssets, notify, act, run, nextPosition]);
+  }, [project, types, videoModels, imageModels, speechModels, musicModels, assets, selection, runs, previewMode, reelVersion, refresh, refreshAssets, notify, act, run, nextPosition]);
 
   const toggleSidebar = () => setSidebarOpen((o) => {
     localStorage.setItem("sidebar", o ? "closed" : "open");
@@ -187,7 +192,7 @@ function TopBar(props: {
   const [estimate, setEstimate] = useState<Estimate | null>(null);
 
   const p = ctx?.project;
-  const clipsKey = JSON.stringify(p?.timeline.clips ?? []) + (p?.nodes.map((n) => n.status).join() ?? "");
+  const clipsKey = JSON.stringify([p?.timeline.clips, p?.timeline.audio, p?.timeline.music?.node]) + (p?.nodes.map((n) => n.status).join() ?? "");
   useEffect(() => {
     if (!p || !p.timeline.clips.length) return setEstimate(null);
     api.estimate(p.name).then(setEstimate).catch(() => setEstimate(null));

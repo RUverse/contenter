@@ -5,6 +5,7 @@ import {
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { api, money, secs, thumbUrl, type NodeType, type ProjectNode } from "./api";
 import { DND_ASSET, DND_NODE } from "./Sidebar";
+import { KindIcon, Signature } from "./Sig";
 import { autoLayout, defaultParams, idBaseFor, newNodeId, nodeSummary, outputKind, useStudio } from "./studio";
 
 type StudioNodeData = { node: ProjectNode; def?: NodeType };
@@ -101,7 +102,7 @@ export function Canvas() {
       const uploaded = await s.act(() => api.upload([...e.dataTransfer.files]));
       if (!uploaded) return;
       s.refreshAssets();
-      for (const [i, a] of uploaded.filter((x) => x.kind !== "audio").entries()) {
+      for (const [i, a] of uploaded.entries()) {
         id = newNodeId(project, idBaseFor("media.load", a.path) + (i ? `_${i}` : ""));
         await s.act(() => api.addNode(project.name, { id: id!, type: "media.load", params: { path: a.path }, position: { x: position.x, y: position.y + i * 300 } }));
       }
@@ -137,7 +138,7 @@ export function Canvas() {
       </ReactFlow>
       {!project.nodes.length && (
         <div className="canvas-empty">
-          <p>Drag a photo from Your media onto the canvas, or start from a template.</p>
+          <p>Drag a photo, video or sound from Your media onto the canvas, or start from a template.</p>
         </div>
       )}
     </div>
@@ -154,26 +155,32 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
   const out = node.output;
   const src = out?.file ?? (node.type === "media.load" ? String(node.params.path ?? "") : "");
   const stats = out?.stats;
+  const isAudio = node.kind === "audio";
   return (
     <div className={`snode cat-${cat} st-${node.status.replace(" ", "-")} ${selected ? "is-selected" : ""}`}>
       <div className="snode-head">
         <span className="snode-title">{def?.title ?? node.type}</span>
         <span className="snode-id">{node.id}</span>
       </div>
+      <div className="snode-sig"><Signature takes={node.takes} gives={node.gives} /></div>
       {def && Object.keys(def.inputs).length > 0 && (
         <ul className="ports">
           {Object.entries(def.inputs).map(([name, spec]) => (
             <li key={name} className={node.inputs[name] ? "port connected" : "port"}>
               <Handle type="target" position={Position.Left} id={name} className={`handle cat-in`} />
+              <span className="port-kind" title={`Takes ${[spec.kind].flat().join(" or ")}`}>
+                {[spec.kind].flat().map((k) => <KindIcon key={k} kind={k} />)}
+              </span>
               <span>{name}</span>
               {!spec.optional && !node.inputs[name] && <span className="port-req" title="Required">needs input</span>}
             </li>
           ))}
         </ul>
       )}
-      <div className="snode-media">
-        {src ? <img src={thumbUrl(src, 220)} alt="" loading="lazy" draggable={false} /> : <div className="snode-placeholder" aria-hidden="true" />}
-        {out?.kind === "video" && out.duration ? <span className="snode-badge num">{secs(out.duration)}</span> : null}
+      <div className={`snode-media ${isAudio ? "is-audio" : ""}`}>
+        {src ? <img src={thumbUrl(src, 220)} alt="" loading="lazy" draggable={false} />
+          : <div className={isAudio ? "snode-placeholder wave" : "snode-placeholder"} aria-hidden="true" />}
+        {out && out.kind !== "image" && out.duration ? <span className="snode-badge num">{secs(out.duration)}</span> : null}
       </div>
       <p className="snode-summary">{nodeSummary(node)}</p>
       <div className="snode-foot">

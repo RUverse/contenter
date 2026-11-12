@@ -15,7 +15,7 @@ const flagValue = (name: string) => {
 const USAGE = `usage:
   bun run gen <project> [node ...] [--dry-run]   generate nodes (default: timeline clips)
   bun run render <project> [--dry-run]           generate missing clips + render output/<project>/reel.mp4
-  bun run models [--image] [--aspect 9:16]       list models with prices
+  bun run models [--image|--speech|--music] [--aspect 9:16]   list models with prices
   bun run cli projects                           list projects
   bun run mcp                                    start the MCP server (stdio)`;
 
@@ -48,7 +48,8 @@ try {
   if (cmd === "run") await runOrRender(false);
   else if (cmd === "render") await runOrRender(true);
   else if (cmd === "models") {
-    table(await studio.models(flags.has("--image") ? "image" : "video", { aspectRatio: flagValue("--aspect"), limit: 60 }));
+    const kind = flags.has("--image") ? "image" : flags.has("--speech") ? "speech" : flags.has("--music") ? "music" : "video";
+    table(await studio.models(kind, { aspectRatio: flagValue("--aspect"), limit: 60 }));
   } else if (cmd === "projects") console.log((await studio.listProjects()).join("\n"));
   else console.log(USAGE);
 } catch (e) {

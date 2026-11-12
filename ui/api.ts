@@ -1,6 +1,10 @@
 // Typed client for the local server (src/server.ts). Shapes mirror src/app.ts.
 
-export type Kind = "image" | "video";
+export type Kind = "image" | "video" | "audio";
+/** A media kind, or free text typed into a node (prompt, script). */
+export type DataKind = Kind | "text";
+/** What a node takes or gives; a nested list means "one of these". */
+export type Sig = (DataKind | DataKind[])[];
 export type Category = "source" | "filter" | "generate";
 
 export interface OutputInfo {
@@ -19,6 +23,10 @@ export interface ProjectNode {
   params: Record<string, unknown>;
   inputs: Record<string, string>;
   status: "source" | "ready" | "running" | "not run";
+  /** Kind of media this node gives, known before it runs (null until its input is connected). */
+  kind: Kind | null;
+  takes: Sig;
+  gives: Sig;
   output?: OutputInfo;
 }
 
@@ -29,8 +37,9 @@ export interface TextItem {
   color?: string; stroke?: string; strokeWidth?: number; box?: string; align?: "left" | "center" | "right";
   maxWidth?: number; fade?: number;
 }
-export interface Music { path: string; offset?: number; volume?: number; fadeIn?: number; fadeOut?: number }
-export interface Timeline { clips: Clip[]; texts: TextItem[]; music?: Music | null; clipVolume?: number }
+export interface Sound { node: string; start: number; in?: number; out?: number; volume?: number }
+export interface Music { path?: string; node?: string; duck?: boolean; offset?: number; volume?: number; fadeIn?: number; fadeOut?: number }
+export interface Timeline { clips: Clip[]; texts: TextItem[]; audio?: Sound[]; music?: Music | null; clipVolume?: number }
 
 export interface Budget { daily_budget_usd: number; spent_today_usd: number; in_flight_usd: number; remaining_usd: number }
 
@@ -61,11 +70,13 @@ export interface NodeType {
   category: Category;
   paid: boolean;
   description: string;
+  takes: Sig;
+  gives: Sig | "same";
   inputs: Record<string, { kind: Kind | Kind[]; optional: boolean; description?: string }>;
   params: JsonSchema;
 }
 
-export interface Asset { path: string; kind: Kind | "audio"; width?: number; height?: number; duration?: number }
+export interface Asset { path: string; kind: Kind; width?: number; height?: number; duration?: number }
 
 export interface Estimate {
   targets: string[];
@@ -108,6 +119,9 @@ export interface ImageModel {
   usd_per_image: number | string;
 }
 
+export interface SpeechModel { id: string; voices: string[]; usd_per_1000_characters: number }
+export interface MusicModel { id: string; usd_per_track: number | string }
+
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const isForm = body instanceof FormData;
   const res = await fetch(url, {
@@ -140,6 +154,8 @@ export const api = {
   nodeTypes: () => call<NodeType[]>("GET", "/api/node-types"),
   videoModels: () => call<VideoModel[]>("GET", "/api/models?kind=video"),
   imageModels: () => call<ImageModel[]>("GET", "/api/models?kind=image"),
+  speechModels: () => call<SpeechModel[]>("GET", "/api/models?kind=speech"),
+  musicModels: () => call<MusicModel[]>("GET", "/api/models?kind=music"),
   assets: () => call<Asset[]>("GET", "/api/assets"),
   upload: (files: File[]) => {
     const form = new FormData();

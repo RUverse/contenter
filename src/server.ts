@@ -150,8 +150,8 @@ const server = Bun.serve({
     "/api/node-types": { GET: api(() => studio.nodeTypes()) },
     "/api/models": {
       GET: api((req) => {
-        const kind = new URL(req.url).searchParams.get("kind") === "image" ? "image" : "video";
-        return studio.models(kind, { limit: 100 });
+        const kind = new URL(req.url).searchParams.get("kind");
+        return studio.models(kind === "image" || kind === "speech" || kind === "music" ? kind : "video", { limit: 100 });
       }),
     },
     "/api/budget": { GET: api(() => studio.budget()) },

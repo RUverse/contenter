@@ -161,7 +161,7 @@ export class Engine {
         return;
       }
       plan.toRun.push(id);
-      await def.validate?.(node.params ?? {});
+      await def.validate?.(node.params ?? {}, node.inputs ?? {}, true);
       if (def.paid) {
         const c = def.estimateCost ? await def.estimateCost(node.params ?? {}) : null;
         if (c == null) plan.unknownCost.push(id);

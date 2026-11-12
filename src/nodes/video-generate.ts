@@ -1,10 +1,7 @@
-import { rm } from "node:fs/promises";
 import { z } from "zod";
-import { probe } from "../core/ffmpeg.ts";
 import type { Media, NodeDef } from "../core/types.ts";
-import {
-  downloadVideo, fileToDataUrl, getVideoJob, pricePerSecond, submitVideo, videoModel, type VideoJob,
-} from "../providers/openrouter.ts";
+import { fileToDataUrl, pricePerSecond, videoModel } from "../providers/openrouter.ts";
+import { runVideoJob } from "./video-job.ts";
 
 const Params = z.object({
   model: z.string().describe("OpenRouter video model id (list_models kind=video), e.g. google/veo-3.1-lite (native 9:16) or tbc/mischief-1 (cheapest, 16:9 only)"),
@@ -20,7 +17,7 @@ const Params = z.object({
 
 export type VideoGenerateParams = z.infer<typeof Params>;
 
-const DONE = new Set(["completed", "failed", "cancelled", "expired"]);
+const REFS = ["ref1", "ref2", "ref3"] as const;
 
 function check<T>(label: string, value: T | undefined, allowed: T[] | null | undefined, model: string) {
   if (value === undefined || !allowed) return;
@@ -32,20 +29,26 @@ function check<T>(label: string, value: T | undefined, allowed: T[] | null | und
 /**
  * Text/image → video through OpenRouter's async video API. Works with any video model;
  * params are validated against the model's published capabilities before submitting.
- * The job id is persisted, so an interrupted run resumes polling instead of paying again.
  */
 export const videoGenerate: NodeDef<VideoGenerateParams> = {
   type: "video.generate",
   title: "Generate video",
   description:
     "Text → video, or image (+ text) → video when firstFrame (and optionally lastFrame) is connected. " +
-    "The first frame should already have the target aspect ratio (use media.fit). Paid, takes ~20s-2min.",
+    "The first frame should already have the target aspect ratio (use media.fit). Turn on generate_audio for " +
+    "sound, including speech: put the line in quotes in the prompt. ref1..ref3 guide the subject or style without " +
+    "fixing a frame (only some models, e.g. Seedance; ignored when a frame is connected). Paid, takes ~20s-2min.",
   category: "generate",
   paid: true,
   version: 1,
+  io: { takes: ["text", "image"], gives: ["video", "audio"] },
+  textParams: ["prompt"],
+  output: () => "video",
+  sound: (p) => !!p.generate_audio,
   inputs: {
     firstFrame: { kind: "image", optional: true, description: "video starts on this image" },
     lastFrame: { kind: "image", optional: true, description: "video ends on this image (if the model supports it)" },
+    ...Object.fromEntries(REFS.map((r) => [r, { kind: "image" as const, optional: true, description: "reference image for subject or style" }])),
   },
   params: Params,
 
@@ -68,13 +71,7 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
 
   async run(p, inputs, ctx) {
     const m = await videoModel(p.model);
-    const jobFile = Bun.file(ctx.statePath("job.json"));
-
-    let jobId: string;
-    if (await jobFile.exists()) {
-      jobId = ((await jobFile.json()) as VideoJob).id;
-      ctx.log(`resuming job ${jobId}`);
-    } else {
+    return runVideoJob(m.id, ctx, async () => {
       const frames: object[] = [];
       for (const [input, frameType] of [["firstFrame", "first_frame"], ["lastFrame", "last_frame"]] as const) {
         const img: Media | undefined = inputs[input];
@@ -88,49 +85,26 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
         }
         frames.push({ type: "image_url", image_url: { url: await fileToDataUrl(img.path) }, frame_type: frameType });
       }
+      const refs = REFS.map((r) => inputs[r]).filter((x): x is Media => !!x);
       if (!p.prompt && !frames.length) throw new Error("video.generate needs a prompt or a frame image");
+      if (refs.length && frames.length) {
+        ctx.log("warning: frames and references are both connected; the model uses the frames and ignores the references");
+      }
 
       const body: Record<string, unknown> = { model: m.id };
       if (p.prompt) body.prompt = p.prompt;
       for (const k of ["duration", "resolution", "aspect_ratio", "size", "seed"] as const) {
         if (p[k] !== undefined) body[k] = p[k];
       }
-      // only send generate_audio to models that expose the switch; others reject unknown params
-      if (m.generate_audio && p.generate_audio !== undefined) body.generate_audio = p.generate_audio;
+      // models that can make sound do so by default (and charge for it), so say no unless asked
+      if (m.generate_audio) body.generate_audio = p.generate_audio ?? false;
       if (frames.length) body.frame_images = frames;
-
-      const job = await submitVideo(body);
-      jobId = job.id;
-      await Bun.write(jobFile, JSON.stringify(job));
-      ctx.log(`submitted ${m.id} job ${jobId}`);
-    }
-
-    // poll: quick at first (fast models finish in well under a minute), then back off
-    const started = Date.now();
-    let job: VideoJob;
-    for (let i = 0; ; i++) {
-      job = await getVideoJob(jobId);
-      if (DONE.has(job.status)) break;
-      const elapsed = (Date.now() - started) / 1000;
-      if (elapsed > 30 * 60) throw new Error(`job ${jobId} still ${job.status} after 30 min; rerun later to resume`);
-      if (i % 3 === 0) ctx.log(`${job.status}… ${elapsed.toFixed(0)}s`);
-      await Bun.sleep(elapsed < 60 ? 4000 : 10000);
-    }
-
-    if (job.status !== "completed") {
-      await rm(jobFile.name!, { force: true }); // allow a clean retry
-      throw new Error(`job ${jobId} ${job.status}: ${job.error ?? "no error message"}`);
-    }
-
-    const out = ctx.tmpPath("mp4");
-    await downloadVideo(jobId, out);
-    const cost = job.usage?.cost;
-    if (typeof cost === "number") {
-      ctx.addCost(cost);
-      ctx.log(`completed, cost $${cost.toFixed(3)}`);
-    }
-    // keep the finished job record (id + cost) next to the cached clip for provenance
-    await Bun.write(jobFile, JSON.stringify(job));
-    return probe(out);
+      else if (refs.length) {
+        body.input_references = await Promise.all(refs.map(async (r) => ({
+          type: "image_url", image_url: { url: await fileToDataUrl(r.path) },
+        })));
+      }
+      return body;
+    });
   },
 };
