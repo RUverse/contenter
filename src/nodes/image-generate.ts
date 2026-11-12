@@ -1,0 +1,89 @@
+import { z } from "zod";
+import { probe } from "../core/ffmpeg.ts";
+import type { Media, NodeDef } from "../core/types.ts";
+import { fileToDataUrl, generateImage, imageModel, imagePrice } from "../providers/openrouter.ts";
+
+const Params = z.object({
+  model: z.string().describe("OpenRouter image model id (list_models kind=image). Cheap default: bytedance-seed/seedream-5-0-flash"),
+  prompt: z.string().min(1).describe("what to generate; when references are connected, say how to use them (e.g. 'the man from the reference image, sitting in a cafe')"),
+  aspect_ratio: z.string().optional().describe('e.g. "9:16" for reels'),
+  resolution: z.string().optional().describe('model-specific tier, e.g. "1K" or "2K"'),
+  seed: z.number().int().optional(),
+  take: z.number().int().optional().describe("not sent to the model; bump to get a new variation with otherwise identical settings"),
+}).strict();
+
+type P = z.infer<typeof Params>;
+const REFS = ["ref1", "ref2", "ref3", "ref4"] as const;
+
+function sniffExt(bytes: Uint8Array): string {
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) return "png";
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return "jpg";
+  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57) return "webp";
+  return "png";
+}
+
+function checkEnum(m: Awaited<ReturnType<typeof imageModel>>, key: string, value: string | undefined) {
+  if (value === undefined) return;
+  const spec = m.supported_parameters[key];
+  if (!spec) throw new Error(`${m.id} does not accept ${key}`);
+  if (spec.type === "enum" && !spec.values.includes(value)) {
+    throw new Error(`${m.id} does not support ${key}=${value}. Supported: ${spec.values.join(", ")}`);
+  }
+}
+
+/** Text (+ optional reference images) → image through OpenRouter's image API. */
+export const imageGenerate: NodeDef<P> = {
+  type: "image.generate",
+  title: "Generate image",
+  description:
+    "Text → image, or text + reference images → image (connect up to 4 images to ref1..ref4). Use it to put a " +
+    "character into a new scene or pose for a first frame, keeping their identity from the reference. Paid.",
+  category: "generate",
+  paid: true,
+  version: 1,
+  inputs: Object.fromEntries(REFS.map((r) => [r, { kind: "image" as const, optional: true, description: "reference image" }])),
+  params: Params,
+
+  async validate(p) {
+    const m = await imageModel(p.model);
+    checkEnum(m, "aspect_ratio", p.aspect_ratio);
+    checkEnum(m, "resolution", p.resolution);
+    if (p.seed !== undefined && !m.supported_parameters.seed) throw new Error(`${m.id} does not accept a seed`);
+  },
+
+  estimateCost: (p) => imagePrice(p.model),
+
+  async run(p, inputs, ctx) {
+    const m = await imageModel(p.model);
+    const refs = REFS.map((r) => inputs[r]).filter((x): x is Media => !!x);
+    const refSpec = m.supported_parameters.input_references;
+    const maxRefs = refSpec?.type === "range" ? refSpec.max : 0;
+    if (refs.length > maxRefs) throw new Error(`${m.id} accepts at most ${maxRefs} reference images`);
+
+    const body: Record<string, unknown> = { model: m.id, prompt: p.prompt, n: 1 };
+    if (p.aspect_ratio) body.aspect_ratio = p.aspect_ratio;
+    if (p.resolution) body.resolution = p.resolution;
+    if (p.seed !== undefined) body.seed = p.seed;
+    if (refs.length) {
+      body.input_references = await Promise.all(refs.map(async (r) => ({
+        type: "image_url", image_url: { url: await fileToDataUrl(r.path) },
+      })));
+    }
+
+    ctx.log(`generating with ${m.id}${refs.length ? ` (+${refs.length} reference)` : ""}`);
+    const res = await generateImage(body);
+    const first = res.data?.[0];
+    let bytes: Uint8Array;
+    if (first?.b64_json) bytes = Buffer.from(first.b64_json, "base64");
+    else if (first?.url) bytes = new Uint8Array(await (await fetch(first.url)).arrayBuffer());
+    else throw new Error("image API returned no image");
+
+    const out = ctx.tmpPath(sniffExt(bytes));
+    await Bun.write(out, bytes);
+    if (typeof res.usage?.cost === "number") {
+      ctx.addCost(res.usage.cost);
+      ctx.log(`completed, cost $${res.usage.cost.toFixed(3)}`);
+    }
+    return probe(out);
+  },
+};

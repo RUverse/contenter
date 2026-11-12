@@ -1,0 +1,522 @@
+import { constants, copyFile, mkdir, readdir, rm } from "node:fs/promises";
+import { basename, extname, join, relative, resolve } from "node:path";
+import { z } from "zod";
+import { Engine, type Plan } from "./core/engine.ts";
+import { describe, kindFromPath, probe } from "./core/ffmpeg.ts";
+import { spentToday } from "./core/ledger.ts";
+import { contactSheet } from "./core/preview.ts";
+import {
+  FormatSchema, NODE_ID, TimelineSchema, listProjects, loadProject, projectDir, saveProject,
+  type Project, type Timeline,
+} from "./core/project.ts";
+import { renderTimeline, resolveClips } from "./core/render.ts";
+import { fontExists } from "./core/text.ts";
+import type { Media } from "./core/types.ts";
+import { registry } from "./nodes/index.ts";
+import { imageModels, imagePrice, pricePerSecond, videoModels } from "./providers/openrouter.ts";
+
+const ConfigSchema = z.object({ dailyBudgetUsd: z.number().min(0).default(5) });
+
+export interface OutputInfo {
+  file: string;
+  kind: string;
+  width: number;
+  height: number;
+  duration?: number;
+  audio?: boolean;
+  stats?: { cost?: number; seconds?: number };
+}
+
+export interface RunState {
+  id: string;
+  project: string;
+  kind: "nodes" | "reel";
+  targets: string[];
+  status: "running" | "done" | "failed";
+  startedAt: number;
+  finishedAt?: number;
+  estimate: number;
+  spent: number;
+  outputs: Record<string, OutputInfo>;
+  reel?: { file: string; duration: number; cached: boolean };
+  errors: Record<string, string>;
+  log: string[];
+  promise: Promise<void>;
+}
+
+/** Spending rules for a run. "unlimited" is for the user's own CLI; the AI always passes a cap. */
+export type SpendGuard = "unlimited" | { maxCostUsd: number; allowUnknownCost?: boolean };
+
+const usd = (n: number) => `$${n.toFixed(3)}`;
+const info = (m: Media, file = m.path): OutputInfo => ({
+  file, kind: m.kind, width: m.width, height: m.height,
+  ...(m.duration ? { duration: Number(m.duration.toFixed(2)) } : {}),
+  ...(m.hasAudio ? { audio: true } : {}),
+  ...(m.stats ? { stats: m.stats } : {}),
+});
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  }));
+  return out;
+}
+
+/** Everything the CLI, the MCP server and (later) the UI can do. One place for rules and budgets. */
+export class Studio {
+  readonly engine: Engine;
+  private runs = new Map<string, RunState>();
+  private runListeners = new Set<(run: ReturnType<Studio["summarizeRun"]>) => void>();
+
+  constructor(readonly root: string) {
+    this.engine = new Engine(root, registry);
+  }
+
+  /** Live run progress (for the UI's event stream). Returns an unsubscribe function. */
+  onRunUpdate(fn: (run: ReturnType<Studio["summarizeRun"]>) => void): () => void {
+    this.runListeners.add(fn);
+    return () => this.runListeners.delete(fn);
+  }
+
+  private emitRun(run: RunState) {
+    const summary = this.summarizeRun(run);
+    for (const fn of this.runListeners) fn(summary);
+  }
+
+  async config() {
+    const f = Bun.file(join(this.root, "config.json"));
+    return ConfigSchema.parse((await f.exists()) ? await f.json() : {});
+  }
+
+  async budget() {
+    const [{ dailyBudgetUsd }, spent] = await Promise.all([this.config(), spentToday(this.root)]);
+    const reserved = [...this.runs.values()]
+      .filter((r) => r.status === "running")
+      .reduce((s, r) => s + Math.max(0, r.estimate - r.spent), 0);
+    return {
+      daily_budget_usd: dailyBudgetUsd,
+      spent_today_usd: Number(spent.toFixed(3)),
+      in_flight_usd: Number(reserved.toFixed(3)),
+      remaining_usd: Number(Math.max(0, dailyBudgetUsd - spent - reserved).toFixed(3)),
+    };
+  }
+
+  // ------------------------------------------------------------ catalog
+
+  nodeTypes() {
+    return Object.values(registry).map((d) => {
+      const { $schema: _, ...params } = z.toJSONSchema(d.params) as Record<string, unknown>;
+      return {
+        type: d.type,
+        title: d.title,
+        category: d.category,
+        paid: !!d.paid,
+        description: d.description,
+        inputs: Object.fromEntries(Object.entries(d.inputs).map(([k, s]) =>
+          [k, { kind: s.kind, optional: !!s.optional, ...(s.description ? { description: s.description } : {}) }])),
+        params,
+      };
+    });
+  }
+
+  async models(kind: "video" | "image", opts: { aspectRatio?: string; imageInput?: boolean; limit?: number } = {}) {
+    const limit = opts.limit ?? 15;
+    if (kind === "video") {
+      const rows = (await videoModels())
+        .filter((m) => !opts.aspectRatio || m.supported_aspect_ratios?.includes(opts.aspectRatio))
+        .filter((m) => !opts.imageInput || m.supported_frame_images?.includes("first_frame"))
+        .map((m) => {
+          const prices = Object.fromEntries((m.supported_resolutions ?? [])
+            .map((r) => [r, pricePerSecond(m, r, false, true)] as const)
+            .filter(([, v]) => v != null));
+          return {
+            id: m.id,
+            aspect_ratios: m.supported_aspect_ratios,
+            durations: m.supported_durations?.slice().sort((a, b) => a - b),
+            resolutions: m.supported_resolutions,
+            frame_images: m.supported_frame_images,
+            audio: !!m.generate_audio,
+            usd_per_second_no_audio: Object.keys(prices).length ? prices : "token-priced (see openrouter.ai)",
+            _min: Math.min(...(Object.values(prices) as number[]), Infinity),
+          };
+        })
+        .sort((a, b) => a._min - b._min);
+      return rows.slice(0, limit).map(({ _min, ...r }) => r);
+    }
+    const list = (await imageModels()).filter((m) => {
+      const ar = m.supported_parameters.aspect_ratio;
+      const refs = m.supported_parameters.input_references;
+      return (!opts.aspectRatio || (ar?.type === "enum" && ar.values.includes(opts.aspectRatio)))
+        && (!opts.imageInput || (refs?.type === "range" && refs.max > 0));
+    });
+    const prices = await mapLimit(list, 8, (m) => imagePrice(m.id).catch(() => null));
+    return list
+      .map((m, i) => {
+        const sp = m.supported_parameters;
+        return {
+          id: m.id,
+          aspect_ratios: sp.aspect_ratio?.type === "enum" ? sp.aspect_ratio.values : undefined,
+          resolutions: sp.resolution?.type === "enum" ? sp.resolution.values : undefined,
+          max_references: sp.input_references?.type === "range" ? sp.input_references.max : 0,
+          seed: !!sp.seed,
+          usd_per_image: prices[i] ?? ("token-priced (see openrouter.ai)" as number | string),
+        };
+      })
+      .sort((a, b) => (typeof a.usd_per_image === "number" ? a.usd_per_image : 99) - (typeof b.usd_per_image === "number" ? b.usd_per_image : 99))
+      .slice(0, limit);
+  }
+
+  // ------------------------------------------------------------ assets
+
+  async listAssets() {
+    const dir = join(this.root, "assets");
+    const files = (await readdir(dir, { recursive: true }).catch(() => [] as string[]))
+      .filter((f) => !f.startsWith("fonts/") && !basename(f).startsWith(".") && extname(f));
+    const rows = await mapLimit(files, 8, async (f) => {
+      const d = await describe(join(dir, f)).catch(() => null);
+      return d ? { path: `assets/${f}`, ...d, ...(d.duration ? { duration: Number(d.duration.toFixed(2)) } : {}) } : null;
+    });
+    return rows.filter(Boolean);
+  }
+
+  async importAsset(source: string, name?: string) {
+    const src = resolve(source);
+    if (!(await Bun.file(src).exists())) throw new Error(`file not found: ${source}`);
+    const fileName = basename(name ?? src);
+    if (!extname(fileName)) throw new Error("name needs a file extension");
+    const dest = join(this.root, "assets", fileName);
+    if (await Bun.file(dest).exists()) throw new Error(`assets/${fileName} already exists; pick another name`);
+    await mkdir(join(this.root, "assets"), { recursive: true });
+    await copyFile(src, dest, constants.COPYFILE_FICLONE);
+    return { path: `assets/${fileName}`, ...(await describe(dest)) };
+  }
+
+  /** Save uploaded bytes into assets/, picking a free name. */
+  async saveAsset(fileName: string, bytes: ArrayBuffer) {
+    const clean = basename(fileName).replace(/[^\w.\- ]+/g, "_").trim() || "upload";
+    const ext = extname(clean);
+    if (!ext) throw new Error("file needs an extension");
+    const stem = clean.slice(0, -ext.length);
+    await mkdir(join(this.root, "assets"), { recursive: true });
+    let name = clean;
+    for (let i = 2; await Bun.file(join(this.root, "assets", name)).exists(); i++) name = `${stem}-${i}${ext}`;
+    await Bun.write(join(this.root, "assets", name), bytes);
+    return { path: `assets/${name}`, ...(await describe(join(this.root, "assets", name))) };
+  }
+
+  // ------------------------------------------------------------ projects
+
+  listProjects() {
+    return listProjects(this.root);
+  }
+
+  async createProject(name: string, format: Partial<z.infer<typeof FormatSchema>> = {}) {
+    if (await Bun.file(join(projectDir(this.root, name), "project.json")).exists()) {
+      throw new Error(`project "${name}" already exists`);
+    }
+    const project: Project = {
+      name,
+      format: FormatSchema.parse({ width: 1080, height: 1920, fps: 30, ...format }),
+      graph: { nodes: {} },
+      timeline: { clips: [], texts: [] },
+    };
+    await saveProject(this.root, project);
+    return project;
+  }
+
+  async getProject(name: string) {
+    const p = await loadProject(this.root, name);
+    const ids = Object.keys(p.graph.nodes);
+    const statuses = await this.engine.status(p.graph, ids);
+    const nodes = statuses.map((s) => {
+      const n = p.graph.nodes[s.id]!;
+      const status = registry[n.type]?.cache === false ? "source" : s.cached ? "ready" : s.running ? "running" : "not run";
+      return { id: s.id, type: n.type, params: n.params ?? {}, inputs: n.inputs ?? {}, status, ...(s.media ? { output: info(s.media) } : {}) };
+    });
+    let timelineSeconds: number | null = 0;
+    for (const c of p.timeline.clips) {
+      const m = statuses.find((s) => s.id === c.node)?.media;
+      if (!m) { timelineSeconds = null; break; }
+      timelineSeconds! += m.kind === "image" ? c.duration ?? 3 : Math.min(c.out ?? m.duration ?? 0, m.duration ?? 0) - (c.in ?? 0);
+    }
+    const reel = join(this.root, "output", name, "reel.mp4");
+    return {
+      name: p.name,
+      format: p.format,
+      nodes,
+      timeline: p.timeline,
+      ui: p.ui ?? {},
+      timeline_seconds: timelineSeconds === null ? "unknown until all clips are generated" : Number(timelineSeconds.toFixed(2)),
+      last_render: (await Bun.file(reel).exists()) ? reel : null,
+      budget: await this.budget(),
+    };
+  }
+
+  private async mutate<T>(name: string, fn: (p: Project) => T | Promise<T>): Promise<T> {
+    const p = await loadProject(this.root, name);
+    const result = await fn(p);
+    await saveProject(this.root, p);
+    return result;
+  }
+
+  async addNode(
+    project: string, id: string, type: string, params: Record<string, unknown> = {}, inputs: Record<string, string> = {},
+    position?: { x: number; y: number },
+  ) {
+    if (!NODE_ID.test(id)) throw new Error(`invalid node id "${id}" (letters, digits, _ and -, starting with a letter)`);
+    if (id === "reel") throw new Error(`"reel" is reserved`);
+    if (!registry[type]) throw new Error(`unknown node type "${type}". Types: ${Object.keys(registry).join(", ")}`);
+    return this.mutate(project, async (p) => {
+      if (p.graph.nodes[id]) throw new Error(`node "${id}" already exists; use update_node`);
+      p.graph.nodes[id] = { type, params, inputs };
+      this.engine.check(p.graph, [id]);
+      await registry[type]!.validate?.(params as never);
+      if (position) p.ui = { ...p.ui, positions: { ...p.ui?.positions, [id]: position } };
+      return { id, ...p.graph.nodes[id] };
+    });
+  }
+
+  /** params/inputs are merged; a null value removes that key. */
+  async updateNode(project: string, id: string, patch: {
+    params?: Record<string, unknown>; inputs?: Record<string, string | null>; replaceParams?: boolean;
+  }) {
+    return this.mutate(project, async (p) => {
+      const node = p.graph.nodes[id];
+      if (!node) throw new Error(`node "${id}" not found`);
+      if (patch.params) {
+        const merged: Record<string, unknown> = patch.replaceParams ? {} : { ...(node.params ?? {}) };
+        for (const [k, v] of Object.entries(patch.params)) {
+          if (v === null) delete merged[k];
+          else merged[k] = v;
+        }
+        node.params = merged;
+      }
+      if (patch.inputs) {
+        const merged: Record<string, string> = { ...(node.inputs ?? {}) };
+        for (const [k, v] of Object.entries(patch.inputs)) {
+          if (v === null) delete merged[k];
+          else merged[k] = v;
+        }
+        node.inputs = merged;
+      }
+      this.engine.check(p.graph, Object.keys(p.graph.nodes));
+      await registry[node.type]!.validate?.((node.params ?? {}) as never);
+      return { id, ...node };
+    });
+  }
+
+  /** cascade (editor delete): also disconnects consumers and drops its timeline clips. */
+  async removeNode(project: string, id: string, opts: { cascade?: boolean } = {}) {
+    return this.mutate(project, (p) => {
+      if (!p.graph.nodes[id]) throw new Error(`node "${id}" not found`);
+      const users = Object.entries(p.graph.nodes)
+        .filter(([, n]) => Object.values(n.inputs ?? {}).includes(id)).map(([k]) => k);
+      const onTimeline = p.timeline.clips.some((c) => c.node === id);
+      if (!opts.cascade) {
+        if (users.length) throw new Error(`"${id}" feeds ${users.join(", ")}; rewire or remove those first`);
+        if (onTimeline) throw new Error(`"${id}" is on the timeline; remove the clip first`);
+      }
+      for (const u of users) {
+        const n = p.graph.nodes[u]!;
+        n.inputs = Object.fromEntries(Object.entries(n.inputs ?? {}).filter(([, src]) => src !== id));
+      }
+      p.timeline.clips = p.timeline.clips.filter((c) => c.node !== id);
+      delete p.graph.nodes[id];
+      if (p.ui?.positions) delete p.ui.positions[id];
+      return { removed: id, disconnected: users, removedClips: onTimeline };
+    });
+  }
+
+  async setPositions(project: string, positions: Record<string, { x: number; y: number }>) {
+    return this.mutate(project, (p) => {
+      const known = Object.fromEntries(Object.entries(positions).filter(([id]) => p.graph.nodes[id]));
+      p.ui = { ...p.ui, positions: { ...p.ui?.positions, ...known } };
+      return p.ui;
+    });
+  }
+
+  async setTimeline(project: string, patch: Partial<Timeline>) {
+    return this.mutate(project, async (p) => {
+      const next = TimelineSchema.parse({
+        ...p.timeline,
+        ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
+      });
+      for (const [i, c] of next.clips.entries()) {
+        const node = p.graph.nodes[c.node];
+        if (!node) throw new Error(`clip ${i + 1}: node "${c.node}" not found`);
+        if (c.in !== undefined && c.out !== undefined && c.out <= c.in) throw new Error(`clip ${i + 1}: out must be after in`);
+      }
+      for (const [i, t] of next.texts.entries()) {
+        if (t.end <= t.start) throw new Error(`text ${i + 1}: end must be after start`);
+        if (t.font && !fontExists(this.root, t.font)) throw new Error(`text ${i + 1}: font "${t.font}" not found`);
+      }
+      if (next.music) {
+        const path = resolve(this.root, next.music.path);
+        if (!(await Bun.file(path).exists())) throw new Error(`music file not found: ${next.music.path}`);
+        if (kindFromPath(path) !== "audio" && kindFromPath(path) !== "video") throw new Error("music must be an audio file");
+      }
+      p.timeline = next;
+      return next;
+    });
+  }
+
+  // ------------------------------------------------------------ running
+
+  private defaultTargets(p: Project): string[] {
+    const clipNodes = [...new Set(p.timeline.clips.map((c) => c.node))];
+    if (clipNodes.length) return clipNodes;
+    // otherwise: every node nothing else consumes (graph leaves)
+    const used = new Set(Object.values(p.graph.nodes).flatMap((n) => Object.values(n.inputs ?? {})));
+    return Object.keys(p.graph.nodes).filter((id) => !used.has(id));
+  }
+
+  async estimate(project: string, nodes?: string[]) {
+    const p = await loadProject(this.root, project);
+    const targets = nodes?.length ? nodes : this.defaultTargets(p);
+    const plan = await this.engine.plan(p.graph, targets);
+    return { targets, ...this.planInfo(plan), budget: await this.budget() };
+  }
+
+  private planInfo(plan: Plan) {
+    return {
+      will_run: plan.toRun,
+      cached: plan.cached,
+      estimated_cost_usd: Number(plan.estimate.toFixed(3)),
+      ...(plan.unknownCost.length ? { unknown_cost_nodes: plan.unknownCost } : {}),
+    };
+  }
+
+  private async enforce(plan: Plan, guard: SpendGuard) {
+    if (guard === "unlimited") return;
+    if (plan.unknownCost.length && !guard.allowUnknownCost) {
+      throw new Error(`cannot estimate the cost of ${plan.unknownCost.join(", ")} (token-priced model). ` +
+        "Nothing was run. Pass allow_unknown_cost=true to run anyway; the real cost still counts toward the daily budget.");
+    }
+    if (plan.estimate > guard.maxCostUsd + 1e-9) {
+      throw new Error(`estimated cost ${usd(plan.estimate)} exceeds max_cost_usd ${usd(guard.maxCostUsd)}. Nothing was run.`);
+    }
+    const b = await this.budget();
+    if (plan.estimate > b.remaining_usd + 1e-9) {
+      throw new Error(`daily budget: ${usd(b.spent_today_usd)} spent today (+${usd(b.in_flight_usd)} in flight) of ` +
+        `${usd(b.daily_budget_usd)}; this run (~${usd(plan.estimate)}) would exceed it. Nothing was run. ` +
+        "The user can raise dailyBudgetUsd in config.json.");
+    }
+  }
+
+  /** Validates, checks budgets, then runs in the background. Await `run.promise` or use waitRun. */
+  async startRun(project: string, opts: { nodes?: string[]; render?: boolean; guard: SpendGuard; log?: (m: string) => void }): Promise<RunState> {
+    const p = await loadProject(this.root, project);
+    if (opts.render && !p.timeline.clips.length) throw new Error("timeline has no clips; use set_timeline first");
+    const targets = opts.render ? [...new Set(p.timeline.clips.map((c) => c.node))] : opts.nodes ?? [];
+    if (!targets.length) throw new Error("no nodes to run");
+    if (opts.render) {
+      for (const t of p.timeline.texts) if (t.font && !fontExists(this.root, t.font)) throw new Error(`font "${t.font}" not found`);
+    }
+    const plan = await this.engine.plan(p.graph, targets);
+    await this.enforce(plan, opts.guard);
+
+    const run: RunState = {
+      id: `run_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      project, kind: opts.render ? "reel" : "nodes", targets, status: "running",
+      startedAt: Date.now(), estimate: plan.estimate, spent: 0, outputs: {}, errors: {}, log: [],
+      promise: Promise.resolve(),
+    };
+    const log = (m: string) => {
+      run.log.push(m);
+      opts.log?.(m);
+      this.emitRun(run);
+    };
+    log(`plan: ${plan.toRun.length} to run, ${plan.cached.length} cached, est. ${usd(plan.estimate)}`);
+
+    run.promise = (async () => {
+      try {
+        const res = await this.engine.run(p.graph, targets, { project, log });
+        run.spent = res.spent;
+        Object.assign(run.errors, res.errors);
+        const outDir = join(this.root, "output", project);
+        await mkdir(outDir, { recursive: true });
+        for (const [id, m] of Object.entries(res.media)) {
+          if (p.graph.nodes[id]?.type === "media.load") {
+            run.outputs[id] = info(m);
+            continue;
+          }
+          const dest = join(outDir, `${id}${extname(m.path)}`);
+          await rm(dest, { force: true });
+          await copyFile(m.path, dest, constants.COPYFILE_FICLONE); // APFS clone: instant, no extra disk
+          run.outputs[id] = info(m, dest);
+        }
+        if (opts.render && !Object.keys(res.errors).length) {
+          const keyOf = this.engine.keys(p.graph);
+          const keys = Object.fromEntries(await Promise.all(targets.map(async (t) => [t, await keyOf(t)] as const)));
+          const r = await renderTimeline(this.root, p, resolveClips(p, res.media, keys), log);
+          const dest = join(outDir, "reel.mp4");
+          await rm(dest, { force: true });
+          await copyFile(r.path, dest, constants.COPYFILE_FICLONE);
+          run.reel = { file: dest, duration: Number(r.duration.toFixed(2)), cached: r.cached };
+        }
+        run.status = Object.keys(run.errors).length ? "failed" : "done";
+      } catch (e) {
+        run.errors.run = e instanceof Error ? e.message : String(e);
+        run.status = "failed";
+      } finally {
+        run.finishedAt = Date.now();
+        log(`${run.status}; spent ${usd(run.spent)}`);
+      }
+      this.emitRun(run);
+    })();
+    this.runs.set(run.id, run);
+    return run;
+  }
+
+  async waitRun(id: string, waitSeconds: number) {
+    const run = this.runs.get(id);
+    if (!run) throw new Error(`unknown run "${id}" (runs are kept in memory until the server restarts)`);
+    if (run.status === "running") await Promise.race([run.promise, Bun.sleep(waitSeconds * 1000)]);
+    return this.summarizeRun(run);
+  }
+
+  summarizeRun(run: RunState) {
+    return {
+      run_id: run.id,
+      project: run.project,
+      status: run.status,
+      elapsed_s: Math.round(((run.finishedAt ?? Date.now()) - run.startedAt) / 1000),
+      estimated_cost_usd: Number(run.estimate.toFixed(3)),
+      spent_usd: Number(run.spent.toFixed(3)),
+      outputs: run.outputs,
+      ...(run.reel ? { reel: run.reel } : {}),
+      ...(Object.keys(run.errors).length ? { errors: run.errors } : {}),
+      log_tail: run.log.slice(-12),
+      ...(run.status === "running" ? { hint: "still running; call get_run again (nothing is lost if you wait)" } : {}),
+    };
+  }
+
+  // ------------------------------------------------------------ looking at results
+
+  async preview(project: string, target: string, frames = 6, width = 200) {
+    let media: Media;
+    if (target === "reel") {
+      const reel = join(this.root, "output", project, "reel.mp4");
+      if (!(await Bun.file(reel).exists())) throw new Error("no reel rendered yet; call render_reel");
+      media = await probe(reel);
+    } else {
+      const p = await loadProject(this.root, project);
+      const node = p.graph.nodes[target];
+      if (!node) throw new Error(`node "${target}" not found`);
+      if (node.type === "media.load") {
+        media = await probe(resolve(this.root, String(node.params?.path)));
+      } else {
+        const [s] = await this.engine.status(p.graph, [target]);
+        if (!s?.media) throw new Error(`"${target}" has not been generated yet; run it first`);
+        media = s.media;
+      }
+    }
+    const sheet = await contactSheet(media, frames, width);
+    return { ...sheet, media: info(media, relative(this.root, media.path)) };
+  }
+}

@@ -1,0 +1,12 @@
+node_modules/
+.cache/
+output/
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# your own work stays on this machine: projects, source media, machine-specific MCP config
+projects/
+assets/
+.mcp.json

@@ -1,0 +1,270 @@
+import { mkdir, rename, rm } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { z } from "zod";
+import { recordSpend } from "./ledger.ts";
+import type { Graph, Media, NodeContext, NodeDef } from "./types.ts";
+
+/** Stable JSON: object keys sorted, so param order never changes a cache key. */
+export function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+
+export const sha = (s: string | ArrayBuffer) => new Bun.CryptoHasher("sha256").update(s).digest("hex").slice(0, 32);
+
+export interface Plan {
+  /** All nodes needed for the targets, upstream first. */
+  needed: string[];
+  toRun: string[];
+  cached: string[];
+  /** Sum of known estimates for nodes that will run (USD). */
+  estimate: number;
+  /** Paid nodes that will run but have no price estimate. */
+  unknownCost: string[];
+}
+
+export interface NodeStatus {
+  id: string;
+  type: string;
+  cached: boolean;
+  /** Currently executing in this process. */
+  running?: boolean;
+  media?: Media;
+}
+
+export interface RunOptions {
+  project: string;
+  log?: (msg: string) => void;
+}
+
+export interface RunResult {
+  media: Record<string, Media>;
+  spent: number;
+  errors: Record<string, string>;
+}
+
+/** Identical work requested concurrently (two runs sharing a node) executes once. */
+const inflight = new Map<string, Promise<Media>>();
+
+/**
+ * Evaluates node graphs. Each node's output is cached under a key derived from its type,
+ * version, params and its inputs' keys, so a node only reruns when something upstream changed
+ * and a paid generation is never repeated by accident. Independent branches run in parallel.
+ */
+export class Engine {
+  readonly cacheDir: string;
+
+  constructor(readonly root: string, readonly registry: Record<string, NodeDef>) {
+    this.cacheDir = join(root, ".cache", "nodes");
+  }
+
+  def(type: string): NodeDef {
+    const d = this.registry[type];
+    if (!d) throw new Error(`unknown node type "${type}"`);
+    return d;
+  }
+
+  /** Throws on unknown types, bad wiring, bad params or cycles. Returns targets' closure, upstream first. */
+  check(graph: Graph, targets: string[]): string[] {
+    const order: string[] = [];
+    const done = new Set<string>();
+    const visiting = new Set<string>();
+    const visit = (id: string, from?: string) => {
+      if (done.has(id)) return;
+      const node = graph.nodes[id];
+      if (!node) throw new Error(from ? `[${from}] input references unknown node "${id}"` : `unknown node "${id}"`);
+      if (visiting.has(id)) throw new Error(`cycle through node "${id}"`);
+      visiting.add(id);
+      const def = this.registry[node.type];
+      if (!def) throw new Error(`[${id}] unknown node type "${node.type}"`);
+      for (const [name, spec] of Object.entries(def.inputs)) {
+        if (!node.inputs?.[name] && !spec.optional) throw new Error(`[${id}] missing required input "${name}"`);
+      }
+      for (const name of Object.keys(node.inputs ?? {})) {
+        if (!def.inputs[name]) throw new Error(`[${id}] ${node.type} has no input "${name}" (has: ${Object.keys(def.inputs).join(", ") || "none"})`);
+      }
+      const parsed = def.params.safeParse(node.params ?? {});
+      if (!parsed.success) throw new Error(`[${id}] invalid params for ${node.type}:\n${z.prettifyError(parsed.error)}`);
+      for (const src of Object.values(node.inputs ?? {})) visit(src, id);
+      visiting.delete(id);
+      done.add(id);
+      order.push(id);
+    };
+    targets.forEach((t) => visit(t));
+    return order;
+  }
+
+  /** Cache-key resolver for one graph snapshot (computed without running anything). */
+  keys(graph: Graph): (id: string) => Promise<string> {
+    const memo = new Map<string, Promise<string>>();
+    const keyOf = (id: string): Promise<string> => {
+      let p = memo.get(id);
+      if (!p) {
+        p = (async () => {
+          const node = graph.nodes[id]!;
+          const def = this.def(node.type);
+          const inputKeys: Record<string, string> = {};
+          for (const [name, src] of Object.entries(node.inputs ?? {})) inputKeys[name] = await keyOf(src);
+          const identity = def.identity ? await def.identity(node.params ?? {}) : "";
+          return sha(canonical({ t: node.type, v: def.version, p: node.params ?? {}, i: inputKeys, id: identity }));
+        })();
+        memo.set(id, p);
+      }
+      return p;
+    };
+    return keyOf;
+  }
+
+  private metaPath(key: string) {
+    return join(this.cacheDir, `${key}.json`);
+  }
+
+  async readCached(key: string): Promise<Media | null> {
+    const f = Bun.file(this.metaPath(key));
+    if (!(await f.exists())) return null;
+    const media = (await f.json()) as Media;
+    return (await Bun.file(media.path).exists()) ? media : null;
+  }
+
+  async status(graph: Graph, ids: string[]): Promise<NodeStatus[]> {
+    const keyOf = this.keys(graph);
+    return Promise.all(ids.map(async (id) => {
+      const node = graph.nodes[id]!;
+      try {
+        const def = this.def(node.type);
+        if (def.cache === false) return { id, type: node.type, cached: true };
+        const key = await keyOf(id);
+        const media = await this.readCached(key);
+        return media
+          ? { id, type: node.type, cached: true, media }
+          : { id, type: node.type, cached: false, running: inflight.has(key) };
+      } catch {
+        return { id, type: node.type, cached: false };
+      }
+    }));
+  }
+
+  /** What would run, and what it would cost. Validates everything; spends nothing. */
+  async plan(graph: Graph, targets: string[]): Promise<Plan> {
+    const needed = this.check(graph, targets);
+    const keyOf = this.keys(graph);
+    const plan: Plan = { needed, toRun: [], cached: [], estimate: 0, unknownCost: [] };
+    await Promise.all(needed.map(async (id) => {
+      const node = graph.nodes[id]!;
+      const def = this.def(node.type);
+      if (def.cache !== false && (await this.readCached(await keyOf(id)))) {
+        plan.cached.push(id);
+        return;
+      }
+      plan.toRun.push(id);
+      await def.validate?.(node.params ?? {});
+      if (def.paid) {
+        const c = def.estimateCost ? await def.estimateCost(node.params ?? {}) : null;
+        if (c == null) plan.unknownCost.push(id);
+        else plan.estimate += c;
+      }
+    }));
+    const order = new Map(needed.map((id, i) => [id, i]));
+    plan.toRun.sort((a, b) => order.get(a)! - order.get(b)!);
+    plan.cached.sort((a, b) => order.get(a)! - order.get(b)!);
+    return plan;
+  }
+
+  async run(graph: Graph, targets: string[], opts: RunOptions): Promise<RunResult> {
+    const log = opts.log ?? console.log;
+    await mkdir(this.cacheDir, { recursive: true });
+    this.check(graph, targets);
+    const keyOf = this.keys(graph);
+    let spent = 0;
+    const results = new Map<string, Promise<Media>>();
+
+    const evaluate = (id: string): Promise<Media> => {
+      let p = results.get(id);
+      if (p) return p;
+      p = (async () => {
+        const node = graph.nodes[id]!;
+        const def = this.def(node.type);
+        const key = await keyOf(id);
+        const entries = await Promise.all(
+          Object.entries(node.inputs ?? {}).map(async ([name, src]) => [name, await evaluate(src)] as const),
+        );
+        for (const [name, media] of entries) {
+          const want = def.inputs[name]!.kind;
+          if (!(Array.isArray(want) ? want : [want]).includes(media.kind)) {
+            throw new Error(`[${id}] input "${name}" must be ${want}, got ${media.kind} from "${node.inputs![name]}"`);
+          }
+        }
+        const inputs = Object.fromEntries(entries);
+        if (def.cache === false) return def.run(node.params ?? {}, inputs, this.ctx(id, key, node, opts, log, [], (c) => (spent += c)));
+
+        const hit = await this.readCached(key);
+        if (hit) return hit;
+        const running = inflight.get(key);
+        if (running) return running;
+
+        const work = (async () => {
+          const tmpFiles: string[] = [];
+          let nodeCost = 0;
+          const ctx = this.ctx(id, key, node, opts, log, tmpFiles, (c) => { spent += c; nodeCost += c; });
+          const started = performance.now();
+          try {
+            const media = await def.run(node.params ?? {}, inputs, ctx);
+            const finalPath = join(this.cacheDir, `${key}${extname(media.path)}`);
+            await rename(media.path, finalPath);
+            const seconds = Number(((performance.now() - started) / 1000).toFixed(1));
+            const stored: Media = { ...media, path: finalPath, stats: { ...(nodeCost ? { cost: nodeCost } : {}), seconds } };
+            await Bun.write(this.metaPath(key), JSON.stringify(stored));
+            log(`[${id}] done in ${((performance.now() - started) / 1000).toFixed(1)}s`);
+            return stored;
+          } finally {
+            await Promise.all(tmpFiles.map((f) => rm(f, { force: true })));
+          }
+        })();
+        inflight.set(key, work);
+        try {
+          return await work;
+        } finally {
+          inflight.delete(key);
+        }
+      })();
+      results.set(id, p);
+      return p;
+    };
+
+    // allSettled: one failed branch must not hide (or waste) another branch's finished generation
+    const settled = await Promise.allSettled(targets.map(async (id) => [id, await evaluate(id)] as const));
+    const media: Record<string, Media> = {};
+    const errors: Record<string, string> = {};
+    settled.forEach((s, i) => {
+      if (s.status === "fulfilled") media[s.value[0]] = s.value[1];
+      else errors[targets[i]!] = s.reason instanceof Error ? s.reason.message : String(s.reason);
+    });
+    for (const [id, e] of Object.entries(errors)) log(`error [${id}]: ${e}`);
+    return { media, spent, errors };
+  }
+
+  private ctx(
+    id: string, key: string, node: Graph["nodes"][string], opts: RunOptions,
+    log: (m: string) => void, tmpFiles: string[], onSpend: (usd: number) => void,
+  ): NodeContext {
+    return {
+      tmpPath: (ext) => {
+        const p = join(this.cacheDir, `${key}.tmp-${process.pid}-${tmpFiles.length}.${ext}`);
+        tmpFiles.push(p);
+        return p;
+      },
+      statePath: (name) => join(this.cacheDir, `${key}.${name}`),
+      log: (msg) => log(`[${id}] ${msg}`),
+      addCost: (usd) => {
+        onSpend(usd);
+        const model = typeof node.params?.model === "string" ? node.params.model : undefined;
+        recordSpend(this.root, { project: opts.project, node: id, type: node.type, model, cost: usd })
+          .catch((e) => log(`[${id}] could not write spend ledger: ${e}`));
+      },
+    };
+  }
+}

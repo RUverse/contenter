@@ -1,0 +1,224 @@
+/**
+ * Local web app: serves the editor UI, a JSON API over the same Studio the CLI and MCP use,
+ * media files (with range requests for video seeking), thumbnails, and a live event stream.
+ * Project edits made anywhere (UI, CLI, an AI over MCP) show up in open editors immediately.
+ */
+import { watch } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
+import index from "../ui/index.html";
+import { Studio } from "./app.ts";
+import { ROOT, setupEnv } from "./core/env.ts";
+import { filmstrip, thumbnail } from "./core/preview.ts";
+
+await setupEnv();
+const studio = new Studio(ROOT);
+const PORT = Number(process.env.PORT ?? 5170);
+const DEV = process.env.NODE_ENV !== "production";
+
+// ------------------------------------------------------------ live events (SSE)
+
+const enc = new TextEncoder();
+const clients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+
+function broadcast(event: string, data: unknown) {
+  const msg = enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  for (const c of clients) {
+    try { c.enqueue(msg); } catch { clients.delete(c); }
+  }
+}
+
+const timers = new Map<string, Timer>();
+function debounced(key: string, ms: number, fn: () => void) {
+  clearTimeout(timers.get(key));
+  timers.set(key, setTimeout(() => { timers.delete(key); fn(); }, ms));
+}
+
+await mkdir(join(ROOT, "projects"), { recursive: true });
+await mkdir(join(ROOT, ".cache", "nodes"), { recursive: true });
+watch(join(ROOT, "projects"), { recursive: true }, (_e, file) => {
+  const f = String(file ?? "");
+  const name = f.split(sep)[0];
+  // saves are atomic (temp file renamed over project.json); macOS reports either name
+  if (name && f.includes("project.json")) debounced(`p:${name}`, 120, () => broadcast("project", { name }));
+});
+// outputs finished by another process (CLI, MCP) change node status in every project
+watch(join(ROOT, ".cache", "nodes"), (_e, file) => {
+  if (String(file ?? "").endsWith(".json")) debounced("outputs", 200, () => broadcast("outputs", {}));
+});
+studio.onRunUpdate((run) => broadcast("run", run));
+
+// ------------------------------------------------------------ helpers
+
+const json = (x: unknown, status = 200) => Response.json(x ?? null, { status });
+
+function api<R extends Request>(fn: (req: R) => unknown | Promise<unknown>) {
+  return async (req: R) => {
+    try {
+      return json(await fn(req));
+    } catch (e) {
+      return json({ error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+  };
+}
+
+const ALLOWED = ["assets", "output", ".cache"].map((d) => join(ROOT, d) + sep);
+function safePath(p: string | null): string | null {
+  if (!p) return null;
+  const abs = resolve(ROOT, p);
+  return ALLOWED.some((a) => abs.startsWith(a)) ? abs : null;
+}
+
+async function serveFile(req: Request, abs: string, immutable: boolean): Promise<Response> {
+  const file = Bun.file(abs);
+  if (!(await file.exists())) return new Response("not found", { status: 404 });
+  const size = file.size;
+  const headers: Record<string, string> = {
+    "Accept-Ranges": "bytes",
+    "Content-Type": file.type,
+    "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+  };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get("range") ?? "");
+  if (m && (m[1] || m[2])) {
+    let start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+    let end = m[1] && m[2] ? Number(m[2]) : size - 1;
+    end = Math.min(end, size - 1);
+    if (start > end) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+    return new Response(file.slice(start, end + 1), {
+      status: 206,
+      headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) },
+    });
+  }
+  return new Response(file, { headers });
+}
+
+// ------------------------------------------------------------ server
+
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: PORT,
+  idleTimeout: 120,
+  development: DEV ? { hmr: true, console: true } : false,
+  routes: {
+    "/": index,
+
+    "/api/projects": {
+      GET: api(() => studio.listProjects()),
+      POST: api(async (req) => {
+        const b = (await req.json()) as { name: string; format?: Record<string, number> };
+        return studio.createProject(b.name, b.format ?? {});
+      }),
+    },
+    "/api/projects/:name": { GET: api((req) => studio.getProject(req.params.name)) },
+    "/api/projects/:name/nodes": {
+      POST: api(async (req) => {
+        const b = (await req.json()) as {
+          id: string; type: string; params?: Record<string, unknown>; inputs?: Record<string, string>; position?: { x: number; y: number };
+        };
+        return studio.addNode(req.params.name, b.id, b.type, b.params, b.inputs, b.position);
+      }),
+    },
+    "/api/projects/:name/nodes/:id": {
+      PATCH: api(async (req) => {
+        const b = (await req.json()) as { params?: Record<string, unknown>; inputs?: Record<string, string | null>; replaceParams?: boolean };
+        return studio.updateNode(req.params.name, req.params.id, b);
+      }),
+      DELETE: api((req) => studio.removeNode(req.params.name, req.params.id, { cascade: true })),
+    },
+    "/api/projects/:name/positions": {
+      PUT: api(async (req) => studio.setPositions(req.params.name, (await req.json()) as Record<string, { x: number; y: number }>)),
+    },
+    "/api/projects/:name/timeline": {
+      PUT: api(async (req) => studio.setTimeline(req.params.name, (await req.json()) as never)),
+    },
+    "/api/projects/:name/estimate": {
+      POST: api(async (req) => {
+        const b = (await req.json()) as { nodes?: string[] };
+        return studio.estimate(req.params.name, b.nodes);
+      }),
+    },
+    "/api/projects/:name/run": {
+      POST: api(async (req) => {
+        const b = (await req.json()) as { nodes?: string[]; render?: boolean; maxCostUsd: number; allowUnknownCost?: boolean };
+        const run = await studio.startRun(req.params.name, {
+          nodes: b.nodes, render: b.render, guard: { maxCostUsd: b.maxCostUsd, allowUnknownCost: b.allowUnknownCost },
+        });
+        return studio.summarizeRun(run);
+      }),
+    },
+    "/api/runs/:id": { GET: api((req) => studio.waitRun(req.params.id, 0)) },
+    "/api/node-types": { GET: api(() => studio.nodeTypes()) },
+    "/api/models": {
+      GET: api((req) => {
+        const kind = new URL(req.url).searchParams.get("kind") === "image" ? "image" : "video";
+        return studio.models(kind, { limit: 100 });
+      }),
+    },
+    "/api/budget": { GET: api(() => studio.budget()) },
+    "/api/assets": {
+      GET: api(() => studio.listAssets()),
+      POST: api(async (req) => {
+        const form = await req.formData();
+        const files = form.getAll("file").filter((f): f is File => f instanceof File);
+        if (!files.length) throw new Error("no file uploaded");
+        return Promise.all(files.map(async (f) => studio.saveAsset(f.name, await f.arrayBuffer())));
+      }),
+    },
+    "/api/events": (req) => {
+      let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+      let ping: Timer | undefined;
+      const close = () => {
+        clients.delete(ctrl);
+        clearInterval(ping);
+      };
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          ctrl = c;
+          clients.add(c);
+          c.enqueue(enc.encode(": connected\n\n"));
+          ping = setInterval(() => {
+            try { c.enqueue(enc.encode(": ping\n\n")); } catch { close(); }
+          }, 20_000);
+        },
+        cancel: close,
+      });
+      req.signal.addEventListener("abort", close);
+      return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+    },
+  },
+
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === "/media") {
+      const abs = safePath(url.searchParams.get("p"));
+      if (!abs) return new Response("forbidden", { status: 403 });
+      return serveFile(req, abs, abs.startsWith(join(ROOT, ".cache") + sep));
+    }
+    if (url.pathname === "/thumb") {
+      const abs = safePath(url.searchParams.get("p"));
+      if (!abs) return new Response("forbidden", { status: 403 });
+      if (!(await Bun.file(abs).exists())) return new Response("not found", { status: 404 });
+      const w = Math.min(640, Math.max(32, Number(url.searchParams.get("w") ?? 240)));
+      try {
+        return serveFile(req, await thumbnail(join(ROOT, ".cache"), abs, w), false);
+      } catch {
+        return new Response("no thumbnail", { status: 404 });
+      }
+    }
+    if (url.pathname === "/strip") {
+      const abs = safePath(url.searchParams.get("p"));
+      if (!abs) return new Response("forbidden", { status: 403 });
+      if (!(await Bun.file(abs).exists())) return new Response("not found", { status: 404 });
+      const n = Number(url.searchParams.get("n") ?? 8);
+      const h = Math.min(240, Math.max(24, Number(url.searchParams.get("h") ?? 64)));
+      try {
+        return serveFile(req, await filmstrip(join(ROOT, ".cache"), abs, n, h), false);
+      } catch {
+        return new Response("no filmstrip", { status: 404 });
+      }
+    }
+    return new Response("not found", { status: 404 });
+  },
+});
+
+console.log(`Content creator running at ${server.url}`);
