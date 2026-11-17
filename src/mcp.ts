@@ -18,13 +18,14 @@ const INSTRUCTIONS = `Content Creator makes marketing media from node graphs: sh
 
 Every node says what it takes and gives, e.g. image + text → video + audio (list_node_types shows it per node type, get_project per node as it is wired now). Kinds are image, video, audio and text; text is typed into the node (prompt, script). An output only connects to an input that accepts its kind.
 
-Work in stages, and show the user each stage before paying for the next. They watch the same project live in the editor and can adjust any node there.
-1. Plan (free): agree on the idea, the script and a shot list: per shot what is seen, what is said and how long. Short shots (2-4 s) hide model flaws.
-2. Stills (cents each): one image per shot. list_assets has the user's product and character photos; image.generate with those as references keeps them consistent. preview them and refine until the user approves.
-3. Motion (most of the cost): video.generate with each approved still as firstFrame; video.avatar when a person must say exact words. Give the estimate first.
+Work in stages through the project's storyboard, and let the user approve each stage before you pay for the next. They see the storyboard, every node and the timeline live in the editor, where they approve or ask for changes per item; they can also tell you in chat.
+1. Plan (free): set_storyboard with a brief, the script and the shots: per shot what is seen, what is said, text on screen and seconds. Short shots (2-4 s) hide model flaws; put the hook in the first 2 s. Then ask the user to look and wait_for_review. Paid runs are refused until the plan is approved.
+2. Stills (cents each): one image per shot. list_assets has the user's product and character photos; image.generate with those as references keeps them consistent. Link each node to its shot (set_storyboard shot_updates: {id, still: node}), run it, preview it, and wait_for_review. On "changes", read the note, change the node (prompt, settings, or bump take) and run again; the item goes back to the user automatically.
+3. Motion (most of the cost): video.generate with each approved still as firstFrame, or video.avatar when a person must say exact words. Link it as the shot's clip. Give the estimate first. A clip's run is refused while its still isn't approved.
 4. Sound: audio.speech for voiceover, audio.music (or an audio asset) for music.
-5. Edit: set_timeline (clips with trims, texts with a hook in the first 2 s, audio, music), then render_reel and preview target "reel".
-A still ad stops after stage 2: media.fit to the target size, media.text for the headline or price, run the node; the file lands in output/<project>/.
+5. Edit: set_timeline (clips with trims, texts, audio, music), render_reel, preview target "reel", then wait_for_review for the final verdict.
+get_storyboard always says the stage and what is next. Every verdict is tied to exactly what the user saw: when you change a planned shot, a node or the cut, that item waits for the user again.
+A still ad uses kind "still": each shot is one finished image (media.fit to the size, media.text for the headline or price); it is done when all images are approved. Files land in output/<project>/.
 
 Nodes:
 - source: media.load (an image, video or audio file from assets/)
@@ -40,7 +41,7 @@ Cost rules:
 - tbc/mischief-1 is very cheap but 16:9 only: letterbox the 9:16 frame into 1280x720 (media.fit mode=contain), then crop the 9:16 middle of the result back out (media.fit with crop).
 - A daily budget is enforced by the server. If it blocks a run, ask the user; do not try to work around it.`;
 
-const server = new McpServer({ name: "content-creator", version: "0.3.0" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "content-creator", version: "0.4.0" }, { instructions: INSTRUCTIONS });
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const text = (x: unknown): Content => ({ type: "text", text: typeof x === "string" ? x : JSON.stringify(x, null, 1) });
@@ -129,7 +130,7 @@ server.registerTool("create_project", {
 
 server.registerTool("get_project", {
   title: "Get project",
-  description: "The project's nodes (what each takes and gives as wired now, status ready / not run, output info), timeline, last render and today's budget.",
+  description: "The project's storyboard (stage and verdicts), nodes (what each takes and gives as wired now, status ready / not run, output info), timeline, last render and today's budget.",
   inputSchema: { project },
   annotations: readOnly,
 }, handler(async (a) => studio.getProject(a.project)));
@@ -166,6 +167,73 @@ server.registerTool("remove_node", {
   inputSchema: { project, id: z.string() },
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 }, handler(async (a) => studio.removeNode(a.project, a.id)));
+
+// ------------------------------------------------------------ storyboard
+
+const shotFields = {
+  seen: z.string().describe("what we see: subject, action, setting, framing"),
+  said: z.string().optional().describe("voiceover or dialogue, word for word"),
+  onScreen: z.string().optional().describe("text on screen"),
+  seconds: z.number().positive().max(60).optional(),
+  still: z.string().optional().describe("node id that makes this shot's image (for a still ad: the finished image)"),
+  clip: z.string().optional().describe("node id that makes this shot's video"),
+  stillOnly: z.boolean().optional().describe("this shot stays a still image on the timeline (end card, product shot); no clip"),
+};
+
+server.registerTool("get_storyboard", {
+  title: "Get storyboard",
+  description: "The plan and where it stands: stage (plan, stills, motion, edit, done), each item's state (todo, waiting for the user, approved, changes + the user's note) and what to do next.",
+  inputSchema: { project },
+  annotations: readOnly,
+}, handler(async (a) => (await studio.getStoryboard(a.project)) ?? "no storyboard yet; write one with set_storyboard"));
+
+server.registerTool("set_storyboard", {
+  title: "Set storyboard",
+  description: "Write or revise the plan: kind, brief, script, and shots (the full list, in order) or shot_updates (change some shots by id, e.g. link a node: {id: \"shot1\", still: \"shot1_img\"}; null removes a field). Omitted fields stay. Verdicts stay with shots whose id is kept, but anything you change waits for the user again.",
+  inputSchema: {
+    project,
+    kind: z.enum(["video", "still"]).optional().describe('"video" (reel, video ad; default) or "still" (ad images: each shot is one finished image)'),
+    brief: z.string().optional().describe("the idea in a few lines: product, audience, goal, format, tone (required the first time)"),
+    script: z.string().nullable().optional().describe("the full script or voiceover"),
+    shots: z.array(z.object({ id: z.string().describe("short id, e.g. shot1, hook, cta"), ...shotFields }).strict()).optional(),
+    shot_updates: z.array(z.object({
+      id: z.string(),
+      seen: z.string().optional(),
+      said: z.string().nullable().optional(),
+      onScreen: z.string().nullable().optional(),
+      seconds: z.number().positive().max(60).nullable().optional(),
+      still: z.string().nullable().optional(),
+      clip: z.string().nullable().optional(),
+      stillOnly: z.boolean().nullable().optional(),
+    }).strict()).optional(),
+  },
+  annotations: edit,
+}, handler(async (a) => studio.setStoryboard(a.project, {
+  kind: a.kind, brief: a.brief, script: a.script, shots: a.shots,
+  shotUpdates: a.shot_updates,
+})));
+
+server.registerTool("review", {
+  title: "Record the user's verdict",
+  description: "Record what the user told you in chat about the plan, a shot's still or clip, or the final cut. Only pass on the user's own words; never approve anything yourself. (In the editor the user records verdicts directly.)",
+  inputSchema: {
+    project,
+    target: z.string().describe('"plan", "final", or "<shot id>.still" / "<shot id>.clip"'),
+    verdict: z.enum(["approved", "changes", "clear"]),
+    note: z.string().optional().describe("what the user wants changed (required for changes)"),
+  },
+  annotations: edit,
+}, handler(async (a) => studio.review(a.project, a.target as never, a.verdict, a.note, "agent")));
+
+server.registerTool("wait_for_review", {
+  title: "Wait for the user's review",
+  description: "Waits until the user approves or asks for changes in the editor, then returns the storyboard. Tell the user what to look at before calling it. Returns changed=false on timeout; call again or ask them in chat.",
+  inputSchema: {
+    project,
+    wait_seconds: z.number().int().min(1).max(110).optional().describe("default 90"),
+  },
+  annotations: readOnly,
+}, handler(async (a) => studio.waitForReview(a.project, a.wait_seconds ?? 90)));
 
 // ------------------------------------------------------------ timeline
 
@@ -207,7 +275,7 @@ server.registerTool("run_nodes", {
   annotations: paid,
 }, handler(async (a) => {
   const run = await studio.startRun(a.project, {
-    nodes: a.nodes, guard: { maxCostUsd: a.max_cost_usd, allowUnknownCost: a.allow_unknown_cost }, log: console.error,
+    nodes: a.nodes, guard: { maxCostUsd: a.max_cost_usd, allowUnknownCost: a.allow_unknown_cost, storyboard: true }, log: console.error,
   });
   return studio.waitRun(run.id, a.wait_seconds ?? 60);
 }));
@@ -224,7 +292,7 @@ server.registerTool("render_reel", {
   annotations: paid,
 }, handler(async (a) => {
   const run = await studio.startRun(a.project, {
-    render: true, guard: { maxCostUsd: a.max_cost_usd, allowUnknownCost: a.allow_unknown_cost }, log: console.error,
+    render: true, guard: { maxCostUsd: a.max_cost_usd, allowUnknownCost: a.allow_unknown_cost, storyboard: true }, log: console.error,
   });
   return studio.waitRun(run.id, a.wait_seconds ?? 60);
 }));

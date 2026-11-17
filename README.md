@@ -2,7 +2,8 @@
 
 A small tool for making marketing media (reels, video ads, still ads) from AI models on OpenRouter, without the cost of hosted tools or the complexity of ComfyUI.
 
-- A **project** is a node graph plus a timeline, stored in `projects/<name>/project.json`.
+- A **project** is a storyboard, a node graph and a timeline, stored in `projects/<name>/project.json`.
+- The **storyboard** is the plan: the idea, the script and the shots. You approve it, then each shot's image, then each clip, then the cut, or you ask for changes with a note. Your agent reads those verdicts before it spends anything.
 - **Nodes** produce media, and each one says what it takes and gives: `image + text → video + audio`, `text → audio`, `image → image`. Some call AI models; others are free local ffmpeg steps. Any output connects to any input that accepts its kind, so models can be mixed freely.
 - The **timeline** puts node outputs in order, trims them, adds text overlays, a sound track (voiceover) and music, and renders one MP4. A still ad needs no timeline: its last node is the result.
 - Three front ends drive the same engine: the **editor UI**, an **MCP server** (so your own AI agent can build things for you, step by step), and a **CLI**. They all edit the same project files, so changes from one show up in the others immediately.
@@ -21,6 +22,7 @@ OPENROUTER_API_KEY=sk-or-v1-...
 bun run ui        # http://127.0.0.1:5170  (bun run ui:dev for hot reload while developing)
 ```
 
+- **Storyboard / Nodes:** switch the main area between the plan and the node canvas. The storyboard shows where the piece stands (Plan → Stills → Motion → Sound & edit → Done), whose turn it is, and every shot with its image or clip. Approve, or ask for changes with a note for your agent. A verdict sticks to exactly what you saw: when the agent changes that shot, node or cut, it comes back to you. Clicking a shot's image opens that node in the preview and settings.
 - **Sidebar:** your media (drop photos, videos or sound to upload), generate nodes, filters, and templates ("Animate a photo", "Same character, new scene", "Make a photo talk", "Still ad with a headline").
 - **Canvas:** drag nodes in, connect outputs to inputs (only compatible ones snap), select to edit, Backspace to delete. Each card shows what it takes and gives as wired right now, its result, status, cost and generation time.
 - **Preview:** the selected node's result or the rendered reel, always in a true 9:16 frame.
@@ -35,15 +37,15 @@ Copy `.mcp.example.json` to `.mcp.json` to register the server for Claude Code i
 
 > Make a 10s reel of the character in assets/character.png: one shot of him in a café, one twirling his mustache, hook text "Monday mornings be like". Keep it under $0.50.
 
-The server tells the agent to work the way people who make good AI ads work, and to show you each stage before paying for the next:
+The server tells the agent to work the way people who make good AI ads work, through the storyboard, with your approval between stages:
 
-1. **Plan** (free): idea, script and shot list.
-2. **Stills** (cents): one image per shot, refined until you approve.
-3. **Motion** (most of the cost): each approved still becomes a clip.
+1. **Plan** (free): idea, script and shot list. Your agent can't spend money until you approve it.
+2. **Stills** (cents): one image per shot. You approve each or ask for changes; the agent reads your note and redoes it.
+3. **Motion** (most of the cost): each approved still becomes a clip. A clip can't be generated while its still isn't approved.
 4. **Sound:** voiceover and music.
-5. **Edit:** timeline, text, render to `output/<project>/reel.mp4`.
+5. **Edit:** timeline, text, render to `output/<project>/reel.mp4`, then your verdict on the cut.
 
-You watch the project fill in live in the editor and can change any node yourself.
+You give verdicts in the editor (the agent waits for them with `wait_for_review`) or tell the agent in chat (it records them with `review`, marked "via your agent"). A still ad is a storyboard of kind `still`: each shot is one finished image.
 
 **Claude Desktop:** add this to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
@@ -64,12 +66,14 @@ You watch the project fill in live in the editor and can change any node yoursel
 |---|---|
 | discover | `list_node_types`, `list_models`, `list_assets`, `import_asset` |
 | build | `list_projects`, `create_project`, `get_project`, `add_node`, `update_node`, `remove_node` |
+| plan | `get_storyboard` (stage, verdicts, what's next), `set_storyboard`, `review` (pass on what you said in chat), `wait_for_review` |
 | timeline | `set_timeline` (clips with in/out, text overlays, sound track, music) |
 | run | `estimate` (free), `run_nodes`, `render_reel`, `get_run` |
 | look | `preview`: a frame strip of any node or the reel (a waveform for audio), so the AI can see its results |
 
 ### Spending guardrails
 
+- When a project has a storyboard, the agent's paid runs are refused until you approve the plan, and a shot's clip is refused until you approve its still.
 - Every paid call (`run_nodes`, `render_reel`) must pass `max_cost_usd`. It is refused before anything runs if the estimate is higher.
 - A daily budget (`config.json` → `dailyBudgetUsd`, default $5) is enforced across all calls. Runs still in progress count against it.
 - Models priced per token have no estimate. Those runs are refused unless `allow_unknown_cost` is set.
@@ -116,7 +120,7 @@ src/app.ts        service layer shared by UI + CLI + MCP (rules, budgets, runs)
 src/server.ts     editor web server: JSON API, media with range requests, thumbnails, live events
 src/mcp.ts        MCP server (stdio)
 src/cli.ts        command line
-src/core/         engine, projects, timeline render, text overlays, previews, ledger
+src/core/         engine, projects, storyboard + verdicts, timeline render, text overlays, previews, ledger
 src/nodes/        node definitions (schema + description + run)
 src/providers/    OpenRouter client (video + image APIs, model capabilities, prices)
 ui/               editor (React + React Flow, bundled by Bun, no build step)
@@ -130,7 +134,7 @@ assets/           source media; assets/fonts/ for extra fonts
 2. ✅ MCP server, timeline (clips, trims, text, music), image generation
 3. ✅ Editor UI foundation: sidebar, canvas, preview, settings, timeline, live updates
 4. ✅ Typed nodes (takes → gives), voiceover, music, talking avatar, text on images, sound track
-5. Storyboard: the plan (idea, script, shots) lives in the project; you approve or ask for changes per shot, and the agent reads that before it spends
+5. ✅ Storyboard: the plan (idea, script, shots) lives in the project; you approve or ask for changes per item, and the agent reads that before it spends
 6. Takes and comparison: several takes or models per shot side by side, pick the winner
 7. Still ads: one design exported in several sizes, logo overlay, brand kit (colors, fonts, logo)
 8. Finishing: upscale, grain and grade, captions from speech, crossfades

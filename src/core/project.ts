@@ -1,6 +1,7 @@
 import { mkdir, readdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { StoryboardSchema } from "./storyboard.ts";
 
 const even = (label: string) => z.number().int().positive().refine((n) => n % 2 === 0, `${label} must be even`);
 
@@ -75,6 +76,8 @@ export const ProjectSchema = z.object({
   format: FormatSchema,
   graph: z.object({ nodes: z.record(z.string(), GraphNodeSchema) }),
   timeline: TimelineSchema,
+  /** The plan and the user's verdicts on it (see storyboard.ts). */
+  storyboard: StoryboardSchema.optional(),
   /** Editor-only state; the engine ignores it. Nodes without a position get auto-laid-out. */
   ui: z.object({ positions: z.record(z.string(), PositionSchema).optional() }).optional(),
 });

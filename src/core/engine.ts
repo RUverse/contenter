@@ -217,7 +217,10 @@ export class Engine {
             await rename(media.path, finalPath);
             const seconds = Number(((performance.now() - started) / 1000).toFixed(1));
             const stored: Media = { ...media, path: finalPath, stats: { ...(nodeCost ? { cost: nodeCost } : {}), seconds } };
-            await Bun.write(this.metaPath(key), JSON.stringify(stored));
+            // atomic, so the editor (another process) never reads a half-written record
+            const metaTmp = `${this.metaPath(key)}.${process.pid}.tmp`;
+            await Bun.write(metaTmp, JSON.stringify(stored));
+            await rename(metaTmp, this.metaPath(key));
             log(`[${id}] done in ${((performance.now() - started) / 1000).toFixed(1)}s`);
             return stored;
           } finally {

@@ -8,7 +8,7 @@ import { DND_ASSET, DND_NODE } from "./Sidebar";
 import { KindIcon, Signature } from "./Sig";
 import { autoLayout, defaultParams, idBaseFor, newNodeId, nodeSummary, outputKind, useStudio } from "./studio";
 
-type StudioNodeData = { node: ProjectNode; def?: NodeType };
+type StudioNodeData = { node: ProjectNode; def?: NodeType; shot?: string };
 type SNode = Node<StudioNodeData, "studio">;
 
 const nodeTypes = { studio: memo(StudioNode) };
@@ -22,6 +22,17 @@ export function Canvas() {
   const [rfEdges, setRfEdges] = useState<Edge[]>([]);
 
   // rebuild from the project, keeping on-canvas positions (and measured sizes) we already have
+  // which storyboard shot each node makes, so the canvas and the plan read as one thing
+  const shotOf = useMemo(() => {
+    const m = new Map<string, string>();
+    project.storyboard?.shots.forEach((x, i) => {
+      const still = project.storyboard!.kind === "still" ? "image" : "still";
+      if (x.still.node) m.set(x.still.node, `Shot ${i + 1} ${still}`);
+      if (x.clip?.node) m.set(x.clip.node, `Shot ${i + 1} clip`);
+    });
+    return m;
+  }, [project.storyboard]);
+
   useEffect(() => {
     const auto = autoLayout(project);
     setRfNodes((prev) => project.nodes.map((n) => {
@@ -31,11 +42,11 @@ export function Canvas() {
         id: n.id,
         type: "studio",
         position: old?.position ?? project.ui.positions?.[n.id] ?? auto[n.id]!,
-        data: { node: n, def: types[n.type] },
+        data: { node: n, def: types[n.type], shot: shotOf.get(n.id) },
         selected: n.id === selectedId,
       } as SNode;
     }));
-  }, [project, types, selectedId]);
+  }, [project, types, selectedId, shotOf]);
 
   const edges = useMemo<Edge[]>(() => project.nodes.flatMap((n) =>
     Object.entries(n.inputs).map(([input, src]) => {
@@ -150,7 +161,7 @@ const STATUS_LABEL: Record<ProjectNode["status"], string> = {
 };
 
 function StudioNode({ data, selected }: NodeProps<SNode>) {
-  const { node, def } = data;
+  const { node, def, shot } = data;
   const cat = def?.category ?? "source";
   const out = node.output;
   const src = out?.file ?? (node.type === "media.load" ? String(node.params.path ?? "") : "");
@@ -187,6 +198,7 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
         <span className="status"><span className="dot" aria-hidden="true" />{STATUS_LABEL[node.status]}</span>
         {stats?.cost ? <span className="num cost">{money(stats.cost)}</span> : null}
         {stats?.seconds && def?.paid ? <span className="num muted">{secs(stats.seconds)}</span> : null}
+        {shot && <span className="shot-badge">{shot}</span>}
       </div>
       <Handle type="source" position={Position.Right} id="out" className="handle out" />
     </div>

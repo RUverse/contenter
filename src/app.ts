@@ -1,7 +1,7 @@
 import { constants, copyFile, mkdir, readdir, rm } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
-import { Engine, sha, type NodeStatus, type Plan } from "./core/engine.ts";
+import { Engine, canonical, sha, type NodeStatus, type Plan } from "./core/engine.ts";
 import { describe, kindFromPath, probe } from "./core/ffmpeg.ts";
 import { spentToday } from "./core/ledger.ts";
 import { contactSheet } from "./core/preview.ts";
@@ -10,6 +10,9 @@ import {
   type Project, type Timeline,
 } from "./core/project.ts";
 import { renderTimeline, resolveClips, resolveSounds } from "./core/render.ts";
+import {
+  ShotSchema, StoryboardSchema, planKey, viewStoryboard, type NodeFacts, type Review, type Storyboard, type StoryboardView,
+} from "./core/storyboard.ts";
 import { fontExists } from "./core/text.ts";
 import type { DataKind, Media, MediaKind } from "./core/types.ts";
 import { registry } from "./nodes/index.ts";
@@ -54,8 +57,28 @@ export interface RunState {
   promise: Promise<void>;
 }
 
-/** Spending rules for a run. "unlimited" is for the user's own CLI; the AI always passes a cap. */
-export type SpendGuard = "unlimited" | { maxCostUsd: number; allowUnknownCost?: boolean };
+/**
+ * Spending rules for a run. "unlimited" is for the user's own CLI; the AI always passes a cap.
+ * storyboard: refuse paid work the user hasn't cleared on the storyboard yet (set for the agent;
+ * the user's own clicks in the editor are their approval).
+ */
+export type SpendGuard = "unlimited" | { maxCostUsd: number; allowUnknownCost?: boolean; storyboard?: boolean };
+
+/** What a review applies to: the plan, the final cut, or one shot's still or clip ("shot1.still"). */
+export type ReviewTarget = "plan" | "final" | `${string}.still` | `${string}.clip`;
+
+/** A shot as the agent or editor sends it: verdicts are only ever recorded through review(). */
+export const ShotInputSchema = ShotSchema.omit({ reviews: true });
+export type ShotInput = z.infer<typeof ShotInputSchema>;
+export interface StoryboardPatch {
+  kind?: Storyboard["kind"];
+  brief?: string;
+  script?: string | null;
+  /** The full shot list, in order (replaces the old one; verdicts stay with shots whose id is kept). */
+  shots?: ShotInput[];
+  /** Changes to existing shots by id, e.g. linking a node: { id: "shot1", still: "shot1_img" }. null removes a field. */
+  shotUpdates?: ({ id: string } & { [K in keyof Omit<ShotInput, "id">]?: ShotInput[K] | null })[];
+}
 
 const usd = (n: number) => `$${n.toFixed(3)}`;
 const info = (m: Media, file = m.path): OutputInfo => ({
@@ -64,6 +87,11 @@ const info = (m: Media, file = m.path): OutputInfo => ({
   ...(m.hasAudio ? { audio: true } : {}),
   ...(m.stats ? { stats: m.stats } : {}),
 });
+
+/** Every verdict in a storyboard, as one comparable string. */
+function canonicalReviews(sb: Storyboard | undefined): string {
+  return canonical([sb?.reviews ?? null, ...(sb?.shots ?? []).map((s) => [s.id, s.reviews ?? null])]);
+}
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
@@ -363,6 +391,7 @@ export class Studio {
     return {
       name: p.name,
       format: p.format,
+      storyboard: await this.storyboardView(p, statuses),
       nodes,
       timeline: p.timeline,
       ui: p.ui ?? {},
@@ -433,9 +462,15 @@ export class Studio {
         .filter(([, n]) => Object.values(n.inputs ?? {}).includes(id)).map(([k]) => k);
       const onTimeline = p.timeline.clips.some((c) => c.node === id)
         || (p.timeline.audio ?? []).some((a) => a.node === id) || p.timeline.music?.node === id;
+      const shots = (p.storyboard?.shots ?? []).filter((s) => s.still === id || s.clip === id);
       if (!opts.cascade) {
         if (users.length) throw new Error(`"${id}" feeds ${users.join(", ")}; rewire or remove those first`);
         if (onTimeline) throw new Error(`"${id}" is on the timeline; remove it from the timeline first`);
+        if (shots.length) throw new Error(`"${id}" is linked to storyboard shot ${shots.map((s) => s.id).join(", ")}; link another node first`);
+      }
+      for (const s of shots) {
+        if (s.still === id) delete s.still;
+        if (s.clip === id) delete s.clip;
       }
       for (const u of users) {
         const n = p.graph.nodes[u]!;
@@ -502,6 +537,163 @@ export class Studio {
     });
   }
 
+  // ------------------------------------------------------------ storyboard
+
+  /** Content fingerprints of rendered reels, so re-copying an unchanged render keeps its approval. */
+  private reelHashes = new Map<string, Promise<string>>();
+
+  private async reelFacts(name: string): Promise<{ key: string; file: string } | null> {
+    const file = join(this.root, "output", name, "reel.mp4");
+    const f = Bun.file(file);
+    if (!(await f.exists())) return null;
+    const stamp = `${file}|${f.size}|${f.lastModified}`;
+    let h = this.reelHashes.get(stamp);
+    if (!h) {
+      h = f.arrayBuffer().then((b) => sha(b));
+      this.reelHashes.set(stamp, h);
+    }
+    return { key: await h, file };
+  }
+
+  private async storyboardView(p: Project, statuses?: NodeStatus[]): Promise<StoryboardView | null> {
+    const sb = p.storyboard;
+    if (!sb) return null;
+    const linked = [...new Set(sb.shots.flatMap((s) => [s.still, s.clip]).filter((x): x is string => !!x && !!p.graph.nodes[x]))];
+    const list = statuses ?? (await this.statuses(p, linked));
+    const keyOf = this.engine.keys(p.graph);
+    const facts = new Map<string, NodeFacts>();
+    await Promise.all(linked.map(async (id) => {
+      const m = list.find((s) => s.id === id)?.media;
+      const key = m ? await keyOf(id).catch(() => null) : null;
+      facts.set(id, { exists: true, key, ...(m ? { file: m.path, kind: m.kind } : {}) });
+    }));
+    return viewStoryboard(sb, (id) => facts.get(id) ?? { exists: false, key: null }, await this.reelFacts(p.name));
+  }
+
+  async getStoryboard(project: string) {
+    return this.storyboardView(await loadProject(this.root, project));
+  }
+
+  /** Write or revise the plan. Verdicts are kept per shot id; the plan's own approval lapses when its text changes. */
+  async setStoryboard(project: string, patch: StoryboardPatch | null) {
+    await this.mutate(project, async (p) => {
+      if (patch === null) {
+        delete p.storyboard;
+        return;
+      }
+      const prev = p.storyboard;
+      if (!prev && !patch.brief?.trim()) throw new Error("a new storyboard needs a brief");
+      const keep = (s: ShotInput) => {
+        const old = prev?.shots.find((o) => o.id === s.id);
+        const { reviews: _, ...clean } = s as ShotInput & { reviews?: unknown };
+        return { ...clean, ...(old?.reviews ? { reviews: old.reviews } : {}) };
+      };
+      let shots = patch.shots ? patch.shots.map(keep) : (prev?.shots ?? []).map((s) => ({ ...s }));
+      for (const u of patch.shotUpdates ?? []) {
+        const shot = shots.find((s) => s.id === u.id);
+        if (!shot) throw new Error(`no shot "${u.id}" (shots: ${shots.map((s) => s.id).join(", ") || "none"})`);
+        for (const [k, v] of Object.entries(u)) {
+          if (k === "id" || k === "reviews") continue;
+          if (v === null) delete (shot as Record<string, unknown>)[k];
+          else (shot as Record<string, unknown>)[k] = v;
+        }
+      }
+      const parsed = StoryboardSchema.safeParse({
+        kind: patch.kind ?? prev?.kind ?? "video",
+        brief: patch.brief ?? prev?.brief ?? "",
+        ...((patch.script === undefined ? prev?.script : patch.script) ? { script: patch.script ?? prev?.script } : {}),
+        shots,
+        ...(prev?.reviews ? { reviews: prev.reviews } : {}),
+      });
+      if (!parsed.success) throw new Error(`invalid storyboard:\n${z.prettifyError(parsed.error)}`);
+      const next = parsed.data;
+      const ids = new Set<string>();
+      const { shape } = this.shapes(p, await this.statuses(p, Object.keys(p.graph.nodes)));
+      for (const s of next.shots) {
+        if (ids.has(s.id)) throw new Error(`two shots are called "${s.id}"`);
+        ids.add(s.id);
+        for (const [field, want] of [["still", "image"], ["clip", "video"]] as const) {
+          const id = s[field];
+          if (!id) continue;
+          if (!p.graph.nodes[id]) throw new Error(`${s.id}: node "${id}" not found (add it first, then link it)`);
+          const kind = shape(id).kind;
+          if (kind && kind !== want) throw new Error(`${s.id}: ${field} must be a node that gives ${want}; "${id}" gives ${kind}`);
+        }
+        if (next.kind === "still" && s.clip) throw new Error(`${s.id}: a still storyboard has no clips`);
+        if (s.stillOnly && s.clip) throw new Error(`${s.id}: a stillOnly shot has no clip; unlink the clip or drop stillOnly`);
+      }
+      p.storyboard = next;
+    });
+    return this.getStoryboard(project);
+  }
+
+  /**
+   * Record the user's verdict on what is there right now. by "editor" = the user clicked it;
+   * by "agent" = the agent passes on what the user said in chat.
+   */
+  async review(project: string, target: ReviewTarget, verdict: "approved" | "changes" | "clear", note: string | undefined, by: Review["by"]) {
+    await this.mutate(project, async (p) => {
+      const sb = p.storyboard;
+      if (!sb) throw new Error("this project has no storyboard yet");
+      if (verdict === "changes" && !note?.trim()) throw new Error("say what should change (note)");
+      let key: string | null;
+      let put: (r: Review | undefined) => void;
+      if (target === "plan") {
+        key = planKey(sb);
+        put = (r) => { sb.reviews = { ...sb.reviews, plan: r }; };
+      } else if (target === "final") {
+        if (sb.kind !== "video") throw new Error("a still storyboard has no final cut; approve the images");
+        key = (await this.reelFacts(p.name))?.key ?? null;
+        if (!key) throw new Error("no reel rendered yet");
+        put = (r) => { sb.reviews = { ...sb.reviews, final: r }; };
+      } else {
+        const m = /^(.+)\.(still|clip)$/.exec(target);
+        const shot = m && sb.shots.find((s) => s.id === m[1]);
+        if (!m || !shot) throw new Error(`unknown review target "${target}" (use plan, final, or <shot id>.still / .clip)`);
+        const step = m[2] as "still" | "clip";
+        const id = shot[step];
+        if (!id || !p.graph.nodes[id]) throw new Error(`${shot.id} has no ${step} node linked yet`);
+        const [st] = await this.statuses(p, [id]);
+        key = st?.media ? await this.engine.keys(p.graph)(id) : null;
+        if (!key) throw new Error(`"${id}" hasn't been generated yet; there is nothing to review`);
+        put = (r) => { shot.reviews = { ...shot.reviews, [step]: r }; };
+      }
+      if (verdict === "clear") put(undefined);
+      else put({ status: verdict, ...(note?.trim() ? { note: note.trim() } : {}), key, by, at: new Date().toISOString() });
+    });
+    return this.getStoryboard(project);
+  }
+
+  /** Waits until the user records a verdict (in the editor) or the time is up. */
+  async waitForReview(project: string, seconds: number) {
+    const verdicts = (sb: Storyboard | undefined) => canonicalReviews(sb);
+    const before = verdicts((await loadProject(this.root, project)).storyboard);
+    const until = Date.now() + seconds * 1000;
+    while (Date.now() < until) {
+      await Bun.sleep(1000);
+      const p = await loadProject(this.root, project).catch(() => null);
+      if (p && verdicts(p.storyboard) !== before) return { changed: true, storyboard: await this.storyboardView(p) };
+    }
+    return { changed: false, storyboard: await this.getStoryboard(project) };
+  }
+
+  /** Paid work the user hasn't cleared on the storyboard: refused for the agent. */
+  private async checkStoryboard(p: Project, plan: Plan) {
+    const sb = await this.storyboardView(p);
+    if (!sb) return;
+    const paid = plan.toRun.filter((id) => registry[p.graph.nodes[id]!.type]?.paid);
+    if (!paid.length) return;
+    if (sb.plan.state !== "approved") {
+      throw new Error("the user hasn't approved the storyboard plan yet. Nothing was run. Show them the plan and wait " +
+        "(wait_for_review), or record their approval with review if they gave it in chat.");
+    }
+    for (const s of sb.shots) {
+      if (s.clip?.node && paid.includes(s.clip.node) && s.still.node && s.still.state !== "approved") {
+        throw new Error(`${s.id}: the user hasn't approved its still yet, so its clip can't be generated. Nothing was run.`);
+      }
+    }
+  }
+
   // ------------------------------------------------------------ running
 
   /** Every node the finished piece needs: clips, sound-track clips and generated music. */
@@ -565,6 +757,7 @@ export class Studio {
     }
     const plan = await this.engine.plan(p.graph, targets);
     await this.enforce(plan, opts.guard);
+    if (opts.guard !== "unlimited" && opts.guard.storyboard) await this.checkStoryboard(p, plan);
 
     const run: RunState = {
       id: `run_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,

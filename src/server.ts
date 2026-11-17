@@ -3,7 +3,7 @@
  * media files (with range requests for video seeking), thumbnails, and a live event stream.
  * Project edits made anywhere (UI, CLI, an AI over MCP) show up in open editors immediately.
  */
-import { watch } from "node:fs";
+import { statSync, watch } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import index from "../ui/index.html";
@@ -42,10 +42,20 @@ watch(join(ROOT, "projects"), { recursive: true }, (_e, file) => {
   // saves are atomic (temp file renamed over project.json); macOS reports either name
   if (name && f.includes("project.json")) debounced(`p:${name}`, 120, () => broadcast("project", { name }));
 });
-// outputs finished by another process (CLI, MCP) change node status in every project
-watch(join(ROOT, ".cache", "nodes"), (_e, file) => {
-  if (String(file ?? "").endsWith(".json")) debounced("outputs", 200, () => broadcast("outputs", {}));
-});
+// Outputs finished by another process (CLI, MCP) change node status in every project. File
+// watching drops events in a burst of writes and renames, so check the folder's modified time
+// instead: it changes whenever a file is added, renamed or removed. One stat per second.
+const nodesDir = join(ROOT, ".cache", "nodes");
+let nodesStamp = statSync(nodesDir).mtimeMs;
+setInterval(() => {
+  try {
+    const m = statSync(nodesDir).mtimeMs;
+    if (m !== nodesStamp) {
+      nodesStamp = m;
+      broadcast("outputs", {});
+    }
+  } catch {}
+}, 1000);
 studio.onRunUpdate((run) => broadcast("run", run));
 
 // ------------------------------------------------------------ helpers
@@ -130,6 +140,15 @@ const server = Bun.serve({
     },
     "/api/projects/:name/timeline": {
       PUT: api(async (req) => studio.setTimeline(req.params.name, (await req.json()) as never)),
+    },
+    "/api/projects/:name/storyboard": {
+      PUT: api(async (req) => studio.setStoryboard(req.params.name, (await req.json()) as never)),
+    },
+    "/api/projects/:name/review": {
+      POST: api(async (req) => {
+        const b = (await req.json()) as { target: string; verdict: "approved" | "changes" | "clear"; note?: string };
+        return studio.review(req.params.name, b.target as never, b.verdict, b.note, "editor");
+      }),
     },
     "/api/projects/:name/estimate": {
       POST: api(async (req) => {

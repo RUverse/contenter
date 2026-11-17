@@ -11,6 +11,7 @@ import { Sidebar } from "./Sidebar";
 import { Ctx, autoLayout, type Selection, type StudioCtx } from "./studio";
 import { Timeline } from "./Timeline";
 import { ConfirmSpend } from "./ConfirmSpend";
+import { StoryboardView } from "./Storyboard";
 
 interface Toast { id: number; message: string; tone: "info" | "error" }
 
@@ -65,11 +66,18 @@ export function App() {
   const currentRef = useRef(current);
   currentRef.current = current;
   const refreshTimer = useRef<Timer | undefined>(undefined);
+  const refreshSeq = useRef(0);
   const refresh = useCallback(() => {
     clearTimeout(refreshTimer.current);
     refreshTimer.current = setTimeout(() => {
       const name = currentRef.current;
-      if (name) api.project(name).then((p) => { if (currentRef.current === name) setProject(p); }).catch((e) => notify(String(e.message ?? e), "error"));
+      // requests can overlap (an edit and a finished output a moment apart); only the newest may land
+      const seq = ++refreshSeq.current;
+      if (name) {
+        api.project(name)
+          .then((p) => { if (currentRef.current === name && seq === refreshSeq.current) setProject(p); })
+          .catch((e) => notify(String(e.message ?? e), "error"));
+      }
     }, 60);
   }, [notify]);
 
@@ -158,7 +166,9 @@ export function App() {
         <Ctx.Provider value={ctx}>
           <ReactFlowProvider>
             <Sidebar open={sidebarOpen} />
-            <main className="canvas-area"><Canvas key={ctx.project.name} /></main>
+            <main className="canvas-area">
+              <MainView key={ctx.project.name} hasBoard={!!ctx.project.storyboard} name={ctx.project.name} />
+            </main>
             <aside className="side-panel">
               <Preview />
               <Inspector />
@@ -207,7 +217,7 @@ function TopBar(props: {
       <button type="button" className="icon-btn" onClick={props.onToggleSidebar} aria-label={props.sidebarOpen ? "Hide sidebar" : "Show sidebar"} aria-expanded={props.sidebarOpen}>
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
       </button>
-      <span className="wordmark">Content creator</span>
+      <span className="wordmark">Contenter</span>
       {creating ? (
         <form className="new-project" onSubmit={(e) => { e.preventDefault(); if (name.trim()) props.onCreate(name.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-")); setCreating(false); setName(""); }}>
           <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="project-name" aria-label="New project name" onBlur={() => !name && setCreating(false)} />
@@ -244,5 +254,30 @@ function TopBar(props: {
         />
       )}
     </header>
+  );
+}
+
+/** The storyboard (what you're making and what's approved) or the node canvas (how it's made). */
+function MainView({ hasBoard, name }: { hasBoard: boolean; name: string }) {
+  const stored = () => { try { return localStorage.getItem(`view:${name}`); } catch { return null; } };
+  const [view, setView] = useState<"board" | "nodes">(() => (stored() as "board" | "nodes" | null) ?? (hasBoard ? "board" : "nodes"));
+  // a storyboard written by the agent while you watch: show it
+  const hadBoard = useRef(hasBoard);
+  useEffect(() => {
+    if (hasBoard && !hadBoard.current) setView("board");
+    hadBoard.current = hasBoard;
+  }, [hasBoard]);
+  const pick = (v: "board" | "nodes") => {
+    setView(v);
+    try { localStorage.setItem(`view:${name}`, v); } catch {}
+  };
+  return (
+    <>
+      <div className="seg view-switch" role="tablist" aria-label="Main view">
+        <button type="button" role="tab" aria-selected={view === "board"} className={view === "board" ? "active" : ""} onClick={() => pick("board")}>Storyboard</button>
+        <button type="button" role="tab" aria-selected={view === "nodes"} className={view === "nodes" ? "active" : ""} onClick={() => pick("nodes")}>Nodes</button>
+      </div>
+      {view === "board" ? <StoryboardView /> : <Canvas />}
+    </>
   );
 }

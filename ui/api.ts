@@ -41,11 +41,34 @@ export interface Sound { node: string; start: number; in?: number; out?: number;
 export interface Music { path?: string; node?: string; duck?: boolean; offset?: number; volume?: number; fadeIn?: number; fadeOut?: number }
 export interface Timeline { clips: Clip[]; texts: TextItem[]; audio?: Sound[]; music?: Music | null; clipVolume?: number }
 
+export type Stage = "plan" | "stills" | "motion" | "edit" | "done";
+/** todo: nothing to look at yet; waiting: ready for the user; approved / changes: the user's verdict on what is there now. */
+export type ReviewState = "todo" | "waiting" | "approved" | "changes";
+export interface ItemView { state: ReviewState; note?: string; lastNote?: string; by?: "editor" | "agent" }
+export interface StepView extends ItemView { node?: string; file?: string; kind?: Kind }
+export interface ShotView {
+  id: string; seen: string; said?: string; onScreen?: string; seconds?: number; stillOnly?: boolean;
+  still: StepView; clip?: StepView;
+}
+export interface Storyboard {
+  kind: "video" | "still";
+  brief: string;
+  script?: string;
+  stage: Stage;
+  plan: ItemView;
+  shots: ShotView[];
+  final?: ItemView & { file?: string };
+  next: string[];
+  turn: "user" | "agent" | "nobody";
+}
+export type Verdict = "approved" | "changes" | "clear";
+
 export interface Budget { daily_budget_usd: number; spent_today_usd: number; in_flight_usd: number; remaining_usd: number }
 
 export interface Project {
   name: string;
   format: { width: number; height: number; fps: number };
+  storyboard: Storyboard | null;
   nodes: ProjectNode[];
   timeline: Timeline;
   ui: { positions?: Record<string, { x: number; y: number }> };
@@ -148,6 +171,10 @@ export const api = {
   setPositions: (project: string, positions: Record<string, { x: number; y: number }>) =>
     call<unknown>("PUT", `${P(project)}/positions`, positions),
   setTimeline: (project: string, patch: Partial<Timeline>) => call<Timeline>("PUT", `${P(project)}/timeline`, patch),
+  linkShot: (project: string, shot: string, patch: { still?: string | null; clip?: string | null }) =>
+    call<Storyboard>("PUT", `${P(project)}/storyboard`, { shotUpdates: [{ id: shot, ...patch }] }),
+  review: (project: string, target: string, verdict: Verdict, note?: string) =>
+    call<Storyboard>("POST", `${P(project)}/review`, { target, verdict, note }),
   estimate: (project: string, nodes?: string[]) => call<Estimate>("POST", `${P(project)}/estimate`, { nodes }),
   run: (project: string, body: { nodes?: string[]; render?: boolean; maxCostUsd: number; allowUnknownCost?: boolean }) =>
     call<RunSummary>("POST", `${P(project)}/run`, body),
