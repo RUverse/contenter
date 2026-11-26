@@ -1,9 +1,11 @@
 import { ReactFlowProvider } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  api, money, type Asset, type Draft, type Estimate, type ImageModel, type MusicModel, type NodeType, type Project,
+  api, money, usually, type Asset, type Draft, type Estimate, type ImageModel, type MusicModel, type NodeType, type Project,
   type RunSummary, type SpeechModel, type VideoModel,
 } from "./api";
+import { CapMeter } from "./Autopilot";
+import { SaveWorkflowDialog } from "./SaveWorkflow";
 import { Canvas } from "./Canvas";
 import { ConfirmSpend } from "./ConfirmSpend";
 import { Home } from "./Home";
@@ -365,6 +367,7 @@ function TopBar({ ctx, onUndo, openSettings }: { ctx: StudioCtx; onUndo(redo?: b
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [savingWorkflow, setSavingWorkflow] = useState(false);
 
   const filled = p.timeline.clips.some((c) => c.node);
   const key = JSON.stringify([p.timeline.clips.map((c) => c.node), p.timeline.audio, p.timeline.music?.node]) + p.nodes.map((n) => `${n.status}${n.cost ?? ""}`).join();
@@ -411,15 +414,13 @@ function TopBar({ ctx, onUndo, openSettings }: { ctx: StudioCtx; onUndo(redo?: b
         {menu && (
           <div className="menu" role="menu" onMouseLeave={() => setMenu(false)}>
             <button type="button" role="menuitem" onClick={() => { setMenu(false); void ctx.act(() => api.duplicateProject(p.name)).then((r) => r && openProject(r.name)); }}>Duplicate</button>
-            <button type="button" role="menuitem" onClick={() => {
-              setMenu(false);
-              void ctx.act(() => api.saveWorkflow(p.name, { title: p.title })).then((r) => r && ctx.notify(`Saved as a workflow: ${r.file}. Start new projects from it on the home screen.`));
-            }}>Save as a workflow</button>
+            <button type="button" role="menuitem" onClick={() => { setMenu(false); setSavingWorkflow(true); }}>Save as a workflow…</button>
             {confirmDelete
               ? <button type="button" role="menuitem" className="danger" onClick={() => void ctx.act(() => api.deleteProject(p.name)).then((r) => r !== undefined && openProject(null))}>Yes, delete this project</button>
               : <button type="button" role="menuitem" className="danger" onClick={() => setConfirmDelete(true)}>Delete…</button>}
           </div>
         )}
+        {savingWorkflow && <SaveWorkflowDialog onClose={() => setSavingWorkflow(false)} />}
       </div>
       <span className="undo-group">
         <button type="button" className="icon-btn" disabled={!p.history.undo} onClick={() => onUndo(false)} aria-label="Undo" title="Undo (⌘Z)">
@@ -434,6 +435,7 @@ function TopBar({ ctx, onUndo, openSettings }: { ctx: StudioCtx; onUndo(redo?: b
         <span className="run-status">
           <span className="pulse" aria-hidden="true" />
           {active.log_tail.at(-1)?.replace(/^\[[^\]]+\]\s*/, "") ?? "Working"} <span className="num">{active.elapsed_s}s</span>
+          {active.expected_seconds ? <span className="muted"> · {usually(active.expected_seconds)}</span> : null}
         </span>
       ) : making > 0 ? (
         <span className="run-status"><span className="pulse" aria-hidden="true" />Generating {making} {making === 1 ? "node" : "nodes"}…</span>
@@ -450,6 +452,7 @@ function TopBar({ ctx, onUndo, openSettings }: { ctx: StudioCtx; onUndo(redo?: b
           <span className="meter" aria-hidden="true"><span style={{ width: `${used * 100}%` }} /></span>
         </div>
       )}
+      <CapMeter />
       {toGenerate > 0 && !busy && (
         <ConfirmSpend
           className="btn" estimate={estimate}

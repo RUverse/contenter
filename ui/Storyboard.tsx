@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, mediaUrl, secs, thumbUrl, type ItemView, type ShotView, type Stage, type StepView, type Storyboard as SB } from "./api";
+import { AutopilotPanel } from "./Autopilot";
 import { outputKind, useStudio } from "./studio";
 
 /**
@@ -21,6 +22,7 @@ export function StoryboardView() {
             You approve it or ask for changes, then it makes one image per shot for you to check, and only then the video.
           </p>
           <p className="hint">Nothing that costs money runs for your agent until you approve the plan.</p>
+          <AutopilotPanel />
         </div>
       </div>
     );
@@ -30,6 +32,7 @@ export function StoryboardView() {
     <div className="board">
       <Stepper sb={sb} />
       <TurnLine sb={sb} />
+      <AutopilotPanel />
 
       <section className="board-plan" aria-labelledby="plan-h">
         <div className="board-section-head">
@@ -106,12 +109,17 @@ function TurnLine({ sb }: { sb: SB }) {
     ...sb.shots.flatMap((x) => [x.still, ...(x.clip ? [x.clip] : [])]),
     ...(sb.final && (sb.stage === "edit" || sb.stage === "done") ? [sb.final] : []),
   ];
-  const yours = items.filter((x) => x.state === "waiting").length;
+  const auto = new Set(sb.autopilot?.approve ?? []);
+  const onAutopilot = (x: ItemView) => x === sb.plan ? auto.has("plan")
+    : sb.shots.some((y) => y.still === x) ? auto.has("stills") : sb.shots.some((y) => y.clip === x) && auto.has("clips");
+  const agentChecks = items.filter((x) => x.state === "waiting" && onAutopilot(x)).length;
+  const yours = items.filter((x) => x.state === "waiting" && !onAutopilot(x)).length;
   const asked = items.filter((x) => x.state === "changes").length;
   let text: string;
   if (sb.stage === "done") text = sb.kind === "still" ? "Done: every image is approved." : "Done: the cut is approved.";
   else if (yours) text = `Your turn: ${yours} ${yours === 1 ? "thing" : "things"} to review.${asked ? ` Your agent is working on ${asked} change ${asked === 1 ? "request" : "requests"}.` : ""}`;
   else if (asked) text = `Your agent is working on ${asked} change ${asked === 1 ? "request" : "requests"}.`;
+  else if (agentChecks) text = `On autopilot: your agent is checking ${agentChecks} ${agentChecks === 1 ? "thing" : "things"} itself. You can still review ${agentChecks === 1 ? "it" : "them"}.`;
   else text = sb.stage === "plan" ? "Your agent is writing the plan." : "Your agent is working on the next step.";
   return <p className={`turn ${yours ? "yours" : ""}`} role="status">{text}</p>;
 }
@@ -238,9 +246,12 @@ function Verdict({ target, item, approveLabel = "Approve", compact }: { target: 
   if (item.state === "approved" || item.state === "changes") {
     return (
       <div className={`verdict ${compact ? "compact" : ""}`}>
-        <span className={`pill ${item.state}`}>
-          {item.state === "approved" ? <><span aria-hidden="true">✓</span> Approved</> : <><span aria-hidden="true">↺</span> Changes asked</>}
+        <span className={`pill ${item.state} ${item.by === "autopilot" ? "auto" : ""}`}
+          title={item.by === "autopilot" ? "Your agent approved this itself, on the autopilot you allowed. Undo it to review it yourself." : undefined}>
+          {item.by === "autopilot" ? <><span aria-hidden="true">✓</span> Agent approved</>
+            : item.state === "approved" ? <><span aria-hidden="true">✓</span> Approved</> : <><span aria-hidden="true">↺</span> Changes asked</>}
           {item.by === "agent" && <span className="pill-by"> via your agent</span>}
+          {item.by === "autopilot" && <span className="pill-by"> on autopilot</span>}
         </span>
         <button type="button" className="link-btn" disabled={busy} onClick={() => void send("clear")}>Undo</button>
         {item.state === "changes" && item.note && <p className="note">“{item.note}”</p>}
