@@ -45,6 +45,8 @@ export interface ProjectNode {
   error?: string;
   /** What generating it costs, when it is paid and not generated yet (null = unknown). */
   cost?: number | null;
+  /** Paid nodes: how many versions (takes) it has made. */
+  take_count?: number;
 }
 
 export const TRANSITIONS = ["crossfade", "fade-black", "fade-white", "slide-left", "slide-up", "wipe-left", "zoom", "blur"] as const;
@@ -310,6 +312,16 @@ export const api = {
   run: (project: string, body: { nodes?: string[]; render?: boolean; maxCostUsd: number; allowUnknownCost?: boolean }) =>
     call<RunSummary>("POST", `${P(project)}/run`, body),
   nodeTypes: () => call<NodeType[]>("GET", "/api/node-types"),
+  takes: (project: string, id: string) => call<TakesList>("GET", `${P(project)}/nodes/${encodeURIComponent(id)}/takes`),
+  /** What making these takes would cost. Spends nothing. */
+  estimateTakes: (project: string, id: string, req: TakesRequest) =>
+    call<TakesEstimate>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/takes/estimate`, req),
+  /** Makes other versions of a node without changing it. */
+  runTakes: (project: string, id: string, body: TakesRequest & { maxCostUsd: number; allowUnknownCost?: boolean }) =>
+    call<RunSummary>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/takes`, body),
+  /** The node gets that take's settings; free, its result is already made. */
+  pickTake: (project: string, id: string, take: number | string) =>
+    call<{ picked: number; changed: boolean }>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/takes/pick`, { take }),
   videoModels: () => call<VideoModel[]>("GET", "/api/models?kind=video"),
   imageModels: () => call<ImageModel[]>("GET", "/api/models?kind=image"),
   speechModels: () => call<SpeechModel[]>("GET", "/api/models?kind=speech"),
@@ -330,6 +342,48 @@ export const api = {
 
 /** A color look file for Adjust colors: built in (luts/) or the user's own (assets/). */
 export interface Lut { path: string; name: string; builtIn: boolean }
+
+/** Another version of a node to make: its saved settings with some changed. */
+export interface TakeVariant { take?: number; model?: string; params?: Record<string, unknown> }
+/** variants: settings to try (default: the node's own); count: new tries of each. */
+export interface TakesRequest { variants?: TakeVariant[]; count?: number }
+
+/** One version a paid node made. n = 1 is the first. */
+export interface Take {
+  n: number;
+  key: string;
+  /** The one the node shows now. */
+  current: boolean;
+  can_pick: boolean;
+  /** Why it can't be picked: made from an earlier version of what feeds the node, or by an older version of the node. */
+  why_not?: "inputs" | "version";
+  model?: string;
+  take?: number;
+  cost_usd?: number;
+  /** ISO time. */
+  made_at: string;
+  differs_from_current: string[];
+  params: Record<string, unknown>;
+  output: OutputInfo;
+}
+export interface TakesList {
+  node: string;
+  type: string;
+  current_take: number | null;
+  /** Newest first. */
+  takes: Take[];
+  /** Being made right now. */
+  making: { key: string; model?: string; take?: number; since_s: number }[];
+}
+export interface TakesEstimate {
+  node: string;
+  variants: { key: string; model?: string; take?: number; differs_from_current: string[]; already_made: boolean; cost_usd: number | null }[];
+  will_run: string[];
+  cached: string[];
+  estimated_cost_usd: number;
+  unknown_cost_nodes?: string[];
+  budget: Budget;
+}
 
 export const mediaUrl = (path: string, version?: string | number) =>
   `/media?p=${encodeURIComponent(path)}${version ? `&v=${version}` : ""}`;

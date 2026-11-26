@@ -817,7 +817,7 @@ export class Studio {
           ? { cost: await Promise.resolve(def.estimateCost?.(n.params ?? {}) ?? null).catch(() => null) }
           : {}),
         // how many versions it has made (src/takes.ts), for the "3 takes" badge
-        ...(def?.paid ? { takes: await this.takes.count(p, s.id, s.cached ? s.media : undefined) } : {}),
+        ...(def?.paid ? { take_count: await this.takes.count(p, s.id, s.cached ? s.media : undefined) } : {}),
       };
     }));
     const layout = this.layout(p, statuses, shape, await this.earlierResults(p, statuses));

@@ -9,6 +9,7 @@ import {
   FORMATS, TEXT_FIELD, capabilityOptions, consumersOf, nodeName, outputKind, replaceTargets, sceneTitle, soundLabel, useStudio,
 } from "./studio";
 import { removeSelected, splitAtPlayhead } from "./Timeline";
+import { Takes } from "./Takes";
 
 export function Inspector() {
   const s = useStudio();
@@ -270,6 +271,8 @@ function NodeInspector({ node }: { node: ProjectNode }) {
           ) : <RunButton node={node} />}
         </div>
       )}
+
+      {def.paid && <Takes node={node} />}
 
       <UsedBy node={node} />
 
