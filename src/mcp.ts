@@ -26,6 +26,7 @@ How a project is put together
 - Nodes say what they take and give, e.g. image + text → video. list_node_types has every node, its inputs and params; get_project shows each node as wired now. An output only connects to an input of the same kind.
 - The usual chain for one clip: image.generate (the still) → video.generate with that still as firstFrame. Keep a character or product consistent by connecting the same reference image to every image.generate (ref1). video.frame grabs the last frame of a clip to start the next one from it.
 - Workflows are saved projects to start from (list_workflows, create_project_from_workflow): e.g. a UGC product ad from one product photo.
+- Characters with a sheet have one picture per view (face close-up, front, three-quarter, side, back) and a project where those are made: to change how a character looks, edit_image the face or front in that sheet, run its views, then update_character_from_sheet (never by generating loose pictures elsewhere). use_character adds a node per view: connect the face and front first, and the side or back when the shot sees them from there.
 - Library (list_library): the user's reusable styles, prompt snippets and characters. Instead of pasting the same words into several prompts, write {{style:<id>}}, {{prompt:<id>}} or {{character:<id>}} in any prompt or text param: it is filled in with the entry's text when the node runs, so editing the entry updates every node that uses it (they go out of date together). use_character adds a character's pictures as shared reference nodes; apply_look puts a style's color and film look after a clip.
 
 Work in stages through the project's storyboard, and let the user approve each stage before you pay for the next. They approve or ask for changes per item in the editor; they can also tell you in chat.
@@ -42,7 +43,7 @@ A still ad uses kind "still": each shot is one finished image (media.fit to the 
 If the user only wants a quick edit to an existing project (retime a clip, change a prompt), just do it; the storyboard is for making new pieces.
 When the user wants a video like one they have, analyze_media it first: plan one shot per continuous take (each take is one video generation; fast camera moves stay inside their take), then draft_from_reference writes that plan for cents (or write it yourself with set_storyboard), and compare checks your clips against the reference.
 
-Running: estimate, then run_nodes with max_cost_usd >= the estimate. How long it takes: estimate gives expected_seconds, from how long the same models took on this machine (video is often 2-5 min, an image well under a minute); tell the user, and while status is "running", call get_run with wait_seconds until then. Check every result with preview before building on it: change the prompt, or trim it on the timeline. To compare versions of a shot (more tries, or other models), use run_takes instead of copying nodes: every version is kept; list_takes shows them and pick_take uses one (free, it is already made).
+Running: estimate, then run_nodes with max_cost_usd >= the estimate. How long it takes: estimate gives expected_seconds, from how long the same models took on this machine (video is often 2-5 min, an image well under a minute); tell the user, and while status is "running", call get_run with wait_seconds until then. Check every result with preview before building on it: change the prompt, or trim it on the timeline. To compare versions of a shot (more tries, or other models), use run_takes instead of copying nodes: every version is kept; list_takes shows them and pick_take uses one (free, it is already made). To change part of a picture (a character's earrings, the colour of their pants, a horn from another picture), use edit_image on the node that makes it instead of adding image nodes: mark the areas, say what to change, optionally give a picture to take it from; each edit is a new version of the same node (list_edits, keep_edits to go back). Prefer a model that edits well (list_edits → models).
 Read the warnings that estimate and run_nodes return (and the notes on models in list_models): they say what a model will probably refuse, e.g. Seedance and realistic faces. When a node fails, get_run and get_project explain it under failures (a plain title, the provider's words and the fixes that fit); apply_fix applies one. A refused request costs nothing, but retrying the same request is usually refused again.
 
 Cost rules:
@@ -174,6 +175,31 @@ server.registerTool("use_character", {
   inputSchema: { project, id: libraryId },
   annotations: edit,
 }, handler(async (a) => studio.library.useCharacter(a.project, a.id)));
+
+server.registerTool("make_character_sheet", {
+  title: "Make a character sheet",
+  description: "Gives a library character the reference pictures that keep them the same in videos: a project (their sheet) with their " +
+    "face close-up and full-body front picture, and the three-quarter, side and back views made from those two with their {{character:id}} " +
+    "description. The entry is linked to it. Nothing is generated yet: estimate and run_nodes the sheet's views, preview them, then " +
+    "update_character_from_sheet. To adjust the character later, edit_image the face or front node in the sheet (the views go out of date " +
+    "and are made again from them), then update the library.",
+  inputSchema: {
+    id: z.string().describe("the character's id"),
+    face: z.string().optional().describe("face close-up to start from (default: the character's face picture, or its first)"),
+    front: z.string().optional().describe("full-body front picture to start from (default: its front picture, or its second)"),
+    backdrop: z.string().optional().describe("the plain backdrop for every view, e.g. \"Plain seamless light grey studio backdrop.\""),
+  },
+  annotations: edit,
+}, handler(async (a) => studio.library.makeSheet(a.id, { face: a.face, front: a.front, backdrop: a.backdrop })));
+
+server.registerTool("update_character_from_sheet", {
+  title: "Update a character from their sheet",
+  description: "Copies each view's current picture (face, front, three-quarter, side, back) from the character's sheet into the library " +
+    "entry, replacing that view's previous picture. Projects that use the character load the same files, so their nodes go out of date " +
+    "and follow when generated again. Says which views changed and which aren't made yet. Free.",
+  inputSchema: { id: z.string().describe("the character's id") },
+  annotations: edit,
+}, handler(async (a) => studio.library.updateFromSheet(a.id)));
 
 server.registerTool("apply_look", {
   title: "Apply a style's look",
@@ -531,6 +557,72 @@ server.registerTool("pick_take", {
   },
   annotations: edit,
 }, handler(async (a) => studio.takes.pick(a.project, a.node, a.take)));
+
+// ------------------------------------------------------------ edits: change parts of a picture
+
+const markSchema = z.union([
+  z.object({ type: z.literal("box"), x: z.number().min(0).max(1), y: z.number().min(0).max(1), w: z.number().gt(0).max(1), h: z.number().gt(0).max(1) })
+    .strict().describe("a rectangle: top-left corner and size, as fractions of the picture (0..1 from the top left)"),
+  z.object({
+    type: z.literal("brush"), points: z.array(z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])).min(1),
+    size: z.number().gt(0).max(0.5).describe("stroke width as a fraction of the picture's width"),
+  }).strict().describe("a painted stroke through these points (fractions of the picture)"),
+]);
+
+server.registerTool("edit_image", {
+  title: "Edit a picture",
+  description: "Change parts of a picture a node makes (image.generate, a loaded photo, any image node) WITHOUT adding nodes: " +
+    "say what to change in notes, each with the areas it applies to (boxes or brush strokes, as fractions of the picture; none = " +
+    "the whole picture) and optionally a picture to take it from (ref: an assets/ file or a node's output file). The model is shown " +
+    "the picture with numbered coloured marks next to the clean one. keep_rest (default true) pastes the result back inside the marked " +
+    "areas only, so nothing else can change. The edit goes on the node as a new version (params.edits) and the node runs: the canvas " +
+    "stays one node, and everything wired after it follows. from_version edits an earlier version instead (later edits are dropped; " +
+    "list_edits shows versions). Check the result with preview; to go back, keep_edits. Use preview to see the picture and choose " +
+    "boxes first. Same spending rules as run_nodes; estimate_only first to get the price.",
+  inputSchema: {
+    project,
+    node: z.string(),
+    notes: z.array(z.object({
+      text: z.string().min(1).describe("what to change there, in plain words"),
+      marks: z.array(markSchema).optional().describe("where; omit for the whole picture"),
+      ref: z.string().optional().describe("a picture to take it from, e.g. assets/horn.png"),
+    }).strict()).min(1).max(8),
+    model: z.string().optional().describe("image model (default: the best editor available; list_edits → models, best first)"),
+    keep_rest: z.boolean().optional().describe("only the marked areas may change (default true)"),
+    resolution: z.string().optional().describe("model's quality tier, e.g. \"2K\" (default: 2K when it has it)"),
+    from_version: z.number().int().min(0).optional().describe("edit this version instead of the latest (0 = the picture before any edit)"),
+    max_cost_usd: z.number().min(0).describe("hard cap for this call; use the estimate"),
+    allow_unknown_cost: z.boolean().optional(),
+    estimate_only: z.boolean().optional().describe("only say what it would cost; spends nothing"),
+    wait_seconds: wait,
+  },
+  annotations: paid,
+}, handler(async (a) => {
+  const model = a.model ?? (await studio.editHistory(a.project, a.node)).default_model;
+  if (!model) throw new Error("no image model that can edit is available");
+  const step = { model, notes: a.notes, ...(a.keep_rest === undefined ? {} : { keep_rest: a.keep_rest }), ...(a.resolution ? { resolution: a.resolution } : {}) };
+  if (a.estimate_only) return studio.estimateEdit(a.project, a.node, { step, from: a.from_version });
+  const run = await studio.startEdit(a.project, a.node, { step, from: a.from_version }, {
+    maxCostUsd: a.max_cost_usd, allowUnknownCost: a.allow_unknown_cost, storyboard: true,
+  }, console.error);
+  return studio.waitRun(run.id, a.wait_seconds ?? 60);
+}));
+
+server.registerTool("list_edits", {
+  title: "List a picture's versions",
+  description: "Every version of a picture: 0 is what the node itself makes, then the result of each edit (edit_image) with the notes " +
+    "it was made from. Also the image models that can edit, best first, with what each is good at, and their price per picture.",
+  inputSchema: { project, node: z.string() },
+  annotations: readOnly,
+}, handler(async (a) => studio.editHistory(a.project, a.node)));
+
+server.registerTool("keep_edits", {
+  title: "Go back to a version of a picture",
+  description: "Make version n the picture's result (0 = before any edit); later edits are dropped from the node. Free and immediate: " +
+    "every version is cached, and undo in the editor brings the later ones back.",
+  inputSchema: { project, node: z.string(), version: z.number().int().min(0) },
+  annotations: edit,
+}, handler(async (a) => studio.keepEdits(a.project, a.node, a.version)));
 
 // ------------------------------------------------------------ look
 

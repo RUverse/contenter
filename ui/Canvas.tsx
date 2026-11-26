@@ -5,12 +5,13 @@ import {
 } from "@xyflow/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, money, secs, thumbUrl, type Kind, type NodeType, type ProjectNode } from "./api";
+import { EditPictureButton } from "./EditImage";
 import { FILM_PRESETS, type FilmPreset } from "../src/core/looks";
 import { DND_ASSET, DND_NODE } from "./Library";
 import { KindIcon } from "./Sig";
 import { MediaSlot, ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft, type NodeDraft } from "./nodeform";
 import {
-  TEXT_FIELD, addNode, capabilityOptions, defaultParams, idBaseFor, newNodeId, nextPosition, outputKind, placed, sceneNodes,
+  TEXT_FIELD, addNode, capabilityOptions, defaultParams, editsOf, idBaseFor, newNodeId, nextPosition, outputKind, placed, retryPatch, sceneNodes,
   isPictureScene, sceneResult, sceneTitle, usedIn, useStudio, type StudioCtx,
 } from "./studio";
 
@@ -504,6 +505,11 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
           {out && out.kind !== "image" && out.duration ? <span className="snode-badge num">{secs(out.duration)}</span> : null}
           {kind === "video" && <span className="snode-badge sound" title={node.gives.includes("audio") ? "This video has its own sound" : "This video has no sound of its own"}>{node.gives.includes("audio") ? "with sound" : "silent"}</span>}
           {(node.take_count ?? 0) > 1 && <span className="snode-badge take-count" title="Versions this node has made. Select it to compare them and pick one.">{node.take_count} takes</span>}
+          {editsOf(node.params).length > 0 && (
+            <span className="snode-badge edit-count" title="This picture was changed with Edit picture. Every version is kept: open Edit to see them.">
+              {editsOf(node.params).length} {editsOf(node.params).length === 1 ? "edit" : "edits"}
+            </span>
+          )}
           {(visiting || reach > 1) && (
             <span className="snode-badge from" title={reach > 1 ? `Used in ${usedIn(s.project, node.id).join(", ")}. A change here reaches all of them.` : undefined}>
               {visiting ? (node.scene ? `from ${sceneTitle(s.project, node.scene)}` : "shared") : "used"}{reach > 1 ? ` in ${reach} clips` : ""}
@@ -551,9 +557,11 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
         {!visiting && (node.status === "not run" || node.status === "running") ? <RunButton node={node} small /> : (
           <span className="status"><span className="dot" aria-hidden="true" />{STATUS_LABEL[node.status]}</span>
         )}
-        {!visiting && node.status === "ready" && def?.paid && (
-          <button type="button" className="link-btn nodrag" onClick={() => form.set({ take: Number(form.draft.take ?? 0) + 1 })} title="Same settings, a new try">Try again</button>
+        {!visiting && node.status === "ready" && (def?.paid || editsOf(node.params).length > 0) && (
+          <button type="button" className="link-btn nodrag" onClick={() => form.set(retryPatch(form.draft))}
+            title={editsOf(node.params).length ? "The last edit again, a new try" : "Same settings, a new try"}>Try again</button>
         )}
+        {!visiting && <EditPictureButton node={node} small />}
         <span className="snode-foot-right">
           {stats?.cost ? <span className="num cost">{money(stats.cost)}</span> : null}
           {shot && <span className="shot-badge">{shot}</span>}

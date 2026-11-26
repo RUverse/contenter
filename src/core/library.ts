@@ -37,11 +37,27 @@ export const StyleSchema = z.object({
 
 export const PromptSchema = z.object({ ...common, kind: z.literal("prompt") }).strict();
 
+/**
+ * The views a character sheet has, in the order references are given: a close-up of the face
+ * (identity and small details), then the whole figure from the front, three-quarter, side and back,
+ * so a model never has to guess how they look from an angle it wasn't shown.
+ */
+export const CHARACTER_VIEWS = ["face", "front", "three-quarter", "side", "back"] as const;
+export type CharacterView = (typeof CHARACTER_VIEWS)[number];
+export const VIEW_LABELS: Record<CharacterView, string> = {
+  face: "Face close-up", front: "Front", "three-quarter": "Three-quarter", side: "Side", back: "Back",
+};
+const ViewSchema = z.enum(CHARACTER_VIEWS);
+
 export const CharacterSchema = z.object({
   ...common,
   kind: z.literal("character"),
   /** Picture files in the character's folder. */
   images: z.array(z.string().regex(/^[^/\\]+$/, "a file name in the character's folder")).default([]),
+  /** Which view each picture shows (picture file → view). */
+  views: z.record(z.string(), ViewSchema).optional(),
+  /** The project the pictures are made in, and the node that makes each view: "Update from project" copies them again. */
+  source: z.object({ project: z.string(), nodes: z.partialRecord(ViewSchema, z.string()) }).strict().optional(),
   /** A voice name for Voiceover and Talking photo. */
   voice: z.string().optional(),
 }).strict();

@@ -209,6 +209,33 @@ export interface Estimate {
   project_budget?: ProjectSpending;
 }
 
+/** Where a note applies, in fractions of the picture (0..1 from the top left). */
+export type EditMark =
+  | { type: "box"; x: number; y: number; w: number; h: number }
+  | { type: "brush"; points: [number, number][]; size: number };
+/** One thing to change in a picture: what, where (no marks: the whole picture) and a picture to take it from. */
+export interface EditNote { text: string; marks?: EditMark[]; ref?: string }
+export interface EditStep { model: string; notes: EditNote[]; keep_rest?: boolean; resolution?: string; take?: number }
+/** One version of a picture: 0 is what the node makes, then each edit's result. */
+export interface EditVersion { n: number; key: string; output?: OutputInfo; step?: EditStep }
+export interface EditHistory {
+  node: string;
+  type: string;
+  versions: EditVersion[];
+  running: boolean;
+  /** Models that can edit, the ones that edit best first. usd: per picture (null = unknown). */
+  models: { id: string; note?: string; usd: number | null }[];
+  default_model: string | null;
+}
+export interface EditEstimate {
+  will_run: string[];
+  cached: string[];
+  estimated_cost_usd: number;
+  unknown_cost_nodes?: string[];
+  expected_seconds?: number;
+  budget: Budget;
+}
+
 export type FixId = "remake_start_image" | "switch_video_model" | "sound_effects_only" | "turn_off_sound" | "try_again";
 /** A one-click change offered on a node that didn't work. `model`: where switch_video_model moves to. */
 export interface Fix { id: FixId; label: string; note?: string; /** A side effect, always shown. */ caution?: string; model?: string }
@@ -388,6 +415,12 @@ export const api = {
     call<LibraryItem>("PATCH", `/api/library/${kind}/${encodeURIComponent(id)}`, patch),
   deleteLibrary: (kind: LibraryKind, id: string) =>
     call<{ removed: string; builtin_back: boolean; still_used_in?: { project: string; nodes: string[] }[] }>("DELETE", `/api/library/${kind}/${encodeURIComponent(id)}`),
+  /** A character's sheet: a project with their views, linked to the entry. Nothing is generated. */
+  makeSheet: (id: string, body: { backdrop?: string } = {}) =>
+    call<{ project: string; title: string; next: string }>("POST", `/api/library/character/${encodeURIComponent(id)}/sheet`, body),
+  /** Copies each view's current picture from the character's sheet into the entry. */
+  updateFromSheet: (id: string) =>
+    call<{ project: string; changed: CharacterView[]; unchanged: CharacterView[]; not_made_yet?: CharacterView[] }>("POST", `/api/library/character/${encodeURIComponent(id)}/update`),
   /** Text with its library tokens filled in, as a node would run with it. */
   expandText: (text: string) => call<{ text: string }>("POST", "/api/library/expand", { text }),
   useCharacter: (project: string, id: string) =>
@@ -401,6 +434,17 @@ export const api = {
   /** Paid (cents): a vision model writes the project's plan from the video, one shot per take. */
   draftFromReference: (project: string, body: { path: string; maxCostUsd: number; notes?: string }) =>
     call<{ storyboard: Storyboard; model: string; cost_usd: number; estimated_cost_usd: number }>("POST", `${P(project)}/draft-from-reference`, body),
+  /** Every version of a picture and the models that can edit it. */
+  edits: (project: string, id: string) => call<EditHistory>("GET", `${P(project)}/nodes/${encodeURIComponent(id)}/edits`),
+  /** What an edit would cost. Spends nothing. from: the version it edits (default the latest). */
+  estimateEdit: (project: string, id: string, body: { step: EditStep; from?: number }) =>
+    call<EditEstimate>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/edits/estimate`, body),
+  /** Puts the edit on the node and makes it. */
+  startEdit: (project: string, id: string, body: { step: EditStep; from?: number; maxCostUsd: number; allowUnknownCost?: boolean }) =>
+    call<RunSummary>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/edits`, body),
+  /** Goes back to version n (0: before any edit). Free. */
+  keepEdits: (project: string, id: string, version: number) =>
+    call<{ version: number; dropped: number }>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/edits/keep`, { version }),
   upload: (files: File[]) => {
     const form = new FormData();
     for (const f of files) form.append("file", f);
@@ -418,6 +462,10 @@ export const api = {
 export interface Lut { path: string; name: string; builtIn: boolean }
 
 export type LibraryKind = "style" | "prompt" | "character";
+export type CharacterView = "face" | "front" | "three-quarter" | "side" | "back";
+export const VIEW_LABELS: Record<CharacterView, string> = {
+  face: "Face", front: "Front", "three-quarter": "Three-quarter", side: "Side", back: "Back",
+};
 /** A reusable style, prompt snippet or character (library/). Its token goes in any prompt. */
 export interface LibraryItem {
   id: string;
@@ -437,6 +485,10 @@ export interface LibraryItem {
   look?: { adjust?: Record<string, unknown>; film?: Record<string, unknown> };
   /** Characters: their pictures (file names, and paths from the project root). */
   images?: string[];
+  /** Characters: which view each picture shows (file name → view). */
+  views?: Record<string, CharacterView>;
+  /** Characters: the project their views are made in (their sheet), and the node of each view. */
+  source?: { project: string; nodes: Partial<Record<CharacterView, string>> };
   paths?: string[];
   voice?: string;
 }

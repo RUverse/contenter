@@ -225,6 +225,22 @@ const server = Bun.serve({
     "/api/projects/:name/nodes/:id/takes/pick": {
       POST: api(async (req) => studio.takes.pick(req.params.name, req.params.id, ((await req.json()) as { take: string | number }).take)),
     },
+    "/api/projects/:name/nodes/:id/edits": {
+      GET: api((req) => studio.editHistory(req.params.name, req.params.id)),
+      POST: api(async (req) => {
+        const b = (await req.json()) as { step: unknown; from?: number; maxCostUsd: number; allowUnknownCost?: boolean };
+        const run = await studio.startEdit(req.params.name, req.params.id, { step: b.step, from: b.from }, {
+          maxCostUsd: b.maxCostUsd, allowUnknownCost: b.allowUnknownCost,
+        });
+        return studio.summarizeRun(run);
+      }),
+    },
+    "/api/projects/:name/nodes/:id/edits/estimate": {
+      POST: api(async (req) => studio.estimateEdit(req.params.name, req.params.id, (await req.json()) as { step: unknown; from?: number })),
+    },
+    "/api/projects/:name/nodes/:id/edits/keep": {
+      POST: api(async (req) => studio.keepEdits(req.params.name, req.params.id, Number(((await req.json()) as { version: number }).version))),
+    },
     "/api/projects/:name/timeline/:id": {
       DELETE: api((req) => studio.removeTimelineItem(req.params.name, req.params.id)),
     },
@@ -288,6 +304,12 @@ const server = Bun.serve({
     },
     "/api/library/expand": {
       POST: api(async (req) => ({ text: await studio.library.expandText(String(((await req.json()) as { text?: string }).text ?? "")) })),
+    },
+    "/api/library/character/:id/sheet": {
+      POST: api(async (req) => studio.library.makeSheet(req.params.id, (await req.json().catch(() => ({}))) as { backdrop?: string })),
+    },
+    "/api/library/character/:id/update": {
+      POST: api((req) => studio.library.updateFromSheet(req.params.id)),
     },
     "/api/library/:kind/:id": {
       GET: api((req) => studio.library.get(req.params.kind as LibraryKind, req.params.id)),

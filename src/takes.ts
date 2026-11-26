@@ -9,6 +9,7 @@ import { extname, join, relative } from "node:path";
 import { canonical, type Plan } from "./core/engine.ts";
 import { loadProject, type Project } from "./core/project.ts";
 import { readTakes, recordTake, type TakeRecord } from "./core/takes.ts";
+import { splitEdits, takeOf, withModel, withTake } from "./core/edits.ts";
 import type { Graph, GraphNode, Media } from "./core/types.ts";
 import { registry } from "./nodes/index.ts";
 import type { RunState, SpendGuard, Studio } from "./app.ts";
@@ -62,18 +63,19 @@ const short = (key: string) => key.slice(0, 12);
 const withParams = (g: Graph, id: string, params: Record<string, unknown>): Graph =>
   ({ nodes: { ...g.nodes, [id]: { ...g.nodes[id]!, params } } });
 
-/** The node's saved settings with a variant's changes on top. take 0 is the same as no take. */
+/**
+ * The node's saved settings with a variant's changes on top. take 0 is the same as no take. On an
+ * edited picture, the take and the model are the last edit's: another try of the edit, not of the
+ * picture under it.
+ */
 function merge(base: Record<string, unknown>, v: TakeVariant): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...base };
+  let out: Record<string, unknown> = { ...base };
   for (const [k, val] of Object.entries(v.params ?? {})) {
     if (val === null) delete out[k];
     else out[k] = val;
   }
-  if (v.model !== undefined) out.model = v.model;
-  if (v.take !== undefined) {
-    if (v.take) out.take = v.take;
-    else delete out.take;
-  }
+  if (v.model !== undefined) out = withModel(out, v.model);
+  if (v.take !== undefined) out = withTake(out, v.take);
   return out;
 }
 
@@ -246,9 +248,9 @@ export class Takes {
         continue;
       }
       // new tries: the next take numbers that haven't been made yet
-      let take = Number(base.take ?? 0);
+      let take = takeOf(base);
       for (let made = 0, guard = 0; made < count && guard < 1000; guard++) {
-        const params = { ...base, take: ++take };
+        const params = withTake(base, ++take);
         const key = await keyFor(params);
         if (seen.has(key) || (await this.engine.readCached(key))) continue;
         seen.add(key);
@@ -282,12 +284,16 @@ export class Takes {
     const now = node.params ?? {};
     const rows = await Promise.all(variants.map(async (v, i) => {
       const made = raw.cached.includes(ids[i]!);
-      const cost = made ? 0 : await Promise.resolve(def.estimateCost?.(v.params) ?? null).catch(() => null);
+      // an edited picture's take is a new try of its last edit
+      const last = splitEdits(v.params).edits.at(-1);
+      const cost = made ? 0 : last
+        ? await Promise.resolve(this.engine.editor?.estimateCost?.(last) ?? null).catch(() => null)
+        : await Promise.resolve(def.estimateCost?.(v.params) ?? null).catch(() => null);
       return {
         ...v, made, cost,
         summary: {
-          key: short(v.key), ...(typeof v.params.model === "string" ? { model: v.params.model } : {}),
-          ...(typeof v.params.take === "number" ? { take: v.params.take } : {}),
+          key: short(v.key), ...(typeof (last?.model ?? v.params.model) === "string" ? { model: (last?.model ?? v.params.model) as string } : {}),
+          ...(takeOf(v.params) ? { take: takeOf(v.params) } : {}),
           differs_from_current: differs(v.params, now), already_made: made, cost_usd: cost,
         },
       };
@@ -333,10 +339,11 @@ export class Takes {
     const fresh = variants.filter((v) => !v.made);
     say(`takes of ${id}: ${fresh.length} to make, ${variants.length - fresh.length} made before, est. ${usd(plan.estimate)}`);
     const tag = `${project}/${id}`;
-    const making = fresh.map((v) => ({
-      key: v.key, started: Date.now(),
-      ...(typeof v.params.model === "string" ? { model: v.params.model } : {}), ...(typeof v.params.take === "number" ? { take: v.params.take } : {}),
-    }));
+    const making = fresh.map((v) => {
+      const model = splitEdits(v.params).edits.at(-1)?.model ?? v.params.model;
+      const take = takeOf(v.params);
+      return { key: v.key, started: Date.now(), ...(typeof model === "string" ? { model } : {}), ...(take ? { take } : {}) };
+    });
     this.making.set(tag, [...(this.making.get(tag) ?? []), ...making]);
 
     run.promise = (async () => {

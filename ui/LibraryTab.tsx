@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { usesEntry } from "../src/core/library-tokens";
-import { api, thumbUrl, type LibraryItem, type LibraryKind, type ProjectNode } from "./api";
+import { VIEW_LABELS, api, thumbUrl, type LibraryItem, type LibraryKind, type ProjectNode } from "./api";
 import { libraryChanged, spliceToken, useActivePrompt, useLibraryVersion } from "./libraryForms";
 import { TEXT_FIELD, modelName, nodeName, sceneResult, useStudio, type StudioCtx } from "./studio";
 
@@ -154,6 +154,30 @@ function Entry({ item, target, clip }: { item: LibraryItem; target: InsertTarget
       setBusy(false);
     }
   };
+  // a character's sheet: the project where their views are made
+  const sheet = item.kind === "character" ? item.source : undefined;
+  const makeSheet = async () => {
+    setBusy(true);
+    const r = await s.act(() => api.makeSheet(item.id));
+    setBusy(false);
+    if (!r) return;
+    libraryChanged();
+    s.notify(`Made “${r.title}”. Generate its views there (Generate all missing), check them, then come back and choose Update from sheet.`);
+    location.hash = `#/p/${encodeURIComponent(r.project)}`;
+  };
+  const updateFromSheet = async () => {
+    setBusy(true);
+    const r = await s.act(() => api.updateFromSheet(item.id));
+    setBusy(false);
+    if (!r) return;
+    libraryChanged();
+    s.refresh();
+    const names = (vs: string[]) => vs.map((v) => VIEW_LABELS[v as keyof typeof VIEW_LABELS].toLowerCase()).join(", ");
+    const missing = r.not_made_yet?.length ? ` Not made yet in the sheet: ${names(r.not_made_yet)}.` : "";
+    s.notify(r.changed.length
+      ? `Updated ${item.title}: new ${names(r.changed)}.${missing} Projects that use ${item.title} follow when they are generated again.`
+      : `${item.title} already matches the sheet.${missing}`);
+  };
   const applyLook = async () => {
     if (!clip) return;
     setBusy(true);
@@ -185,7 +209,35 @@ function Entry({ item, target, clip }: { item: LibraryItem; target: InsertTarget
         {item.builtin ? <span className="lib-badge">Built in</span> : item.replaces_builtin ? <span className="lib-badge">Your version</span> : null}
       </header>
       {item.kind === "character" && !!item.paths?.length && (
-        <div className="lib-pics">{item.paths.map((p) => <img key={p} src={thumbUrl(p, 120)} alt="" loading="lazy" />)}</div>
+        <div className="lib-pics">
+          {item.paths.map((p, i) => {
+            const view = item.views?.[item.images?.[i] ?? ""];
+            return (
+              <figure key={p}>
+                <img src={thumbUrl(p, 120)} alt={view ? VIEW_LABELS[view] : ""} loading="lazy" />
+                {view && <figcaption>{VIEW_LABELS[view]}</figcaption>}
+              </figure>
+            );
+          })}
+        </div>
+      )}
+      {item.kind === "character" && !item.builtin && (
+        <div className="lib-sheet">
+          {sheet ? (
+            <>
+              <span className="hint">Made in its sheet. Adjust the face or front there; the other views follow.</span>
+              <button type="button" className="btn small ghost" onClick={() => { location.hash = `#/p/${encodeURIComponent(sheet.project)}`; }}>Open sheet</button>
+              <button type="button" className="btn small ghost" disabled={busy} onClick={() => void updateFromSheet()}
+                title="Copies each view's current picture from the sheet. Free.">Update from sheet</button>
+            </>
+          ) : (
+            <button type="button" className="btn small ghost" disabled={busy || (item.paths?.length ?? 0) < 2} onClick={() => void makeSheet()}
+              title={(item.paths?.length ?? 0) < 2 ? "Needs a face close-up and a full-body front picture first"
+                : "A project with their face, front, three-quarter, side and back views, made from the first two pictures. Nothing is generated until you say so."}>
+              Make a character sheet
+            </button>
+          )}
+        </div>
       )}
       <p className={`lib-text ${long && !more ? "clamped" : ""}`}>{item.text}</p>
       {long && <button type="button" className="link-btn" onClick={() => setMore((m) => !m)}>{more ? "Show less" : "Show all"}</button>}

@@ -2,6 +2,7 @@ import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { z } from "zod";
 import { recordDuration } from "./durations.ts";
+import { EditsSchema, keepEdits, splitEdits } from "./edits.ts";
 import { recordSpend } from "./ledger.ts";
 import { recordTake } from "./takes.ts";
 import type { Graph, GraphNode, Media, NodeContext, NodeDef } from "./types.ts";
@@ -87,10 +88,14 @@ const inflight = new Map<string, Promise<Media>>();
 export class Engine {
   readonly cacheDir: string;
 
-  /** expand: fills in what params refer to (library tokens) before keys are computed and nodes run. */
+  /**
+   * expand: fills in what params refer to (library tokens) before keys are computed and nodes run.
+   * editor: runs the steps of a node's params.edits (src/nodes/image-edit.ts); without it nodes can't have edits.
+   */
   constructor(
     readonly root: string, readonly registry: Record<string, NodeDef>,
     private readonly expand?: (params: Record<string, unknown>) => Promise<Record<string, unknown>>,
+    readonly editor?: NodeDef,
   ) {
     this.cacheDir = join(root, ".cache", "nodes");
   }
@@ -136,8 +141,17 @@ export class Engine {
       for (const name of Object.keys(node.inputs ?? {})) {
         if (!def.inputs[name]) throw new Error(`[${id}] ${node.type} has no input "${name}" (has: ${Object.keys(def.inputs).join(", ") || "none"})`);
       }
-      const parsed = def.params.safeParse(node.params ?? {});
+      const { base, edits } = splitEdits(node.params);
+      const parsed = def.params.safeParse(base);
       if (!parsed.success) throw new Error(`[${id}] invalid params for ${node.type}:\n${z.prettifyError(parsed.error)}`);
+      if (node.params && "edits" in node.params) {
+        const e = EditsSchema.safeParse(node.params.edits);
+        if (!e.success) throw new Error(`[${id}] invalid edits:\n${z.prettifyError(e.error)}`);
+        if (edits.length && !this.editor) throw new Error(`[${id}] pictures can't be edited here`);
+        if (edits.length && def.io.gives !== "same" && !def.io.gives.includes("image")) {
+          throw new Error(`[${id}] only pictures can be edited, and ${node.type} makes ${def.io.gives.join(" or ")}`);
+        }
+      }
       for (const src of Object.values(node.inputs ?? {})) visit(src, id);
       visiting.delete(id);
       done.add(id);
@@ -147,26 +161,89 @@ export class Engine {
     return order;
   }
 
-  /** Cache-key resolver for one graph snapshot (computed without running anything). */
+  /** Cache-key resolver for one graph snapshot (computed without running anything): a node's result, after its edits. */
   keys(graph: Graph, paramsOf = this.paramsMemo(graph)): (id: string) => Promise<string> {
-    const memo = new Map<string, Promise<string>>();
-    const keyOf = (id: string): Promise<string> => {
+    const chainOf = this.chains(graph, paramsOf);
+    return async (id) => (await chainOf(id)).at(-1)!;
+  }
+
+  /**
+   * Every key along a node: what the node itself makes, then the result of each of its edit steps
+   * (one key for a node without edits). Each step's key comes from the one before it, so a step is
+   * only made again when it or something before it changed.
+   */
+  chains(graph: Graph, paramsOf = this.paramsMemo(graph)): (id: string) => Promise<string[]> {
+    const memo = new Map<string, Promise<string[]>>();
+    const chainOf = (id: string): Promise<string[]> => {
       let p = memo.get(id);
       if (!p) {
         p = (async () => {
           const node = graph.nodes[id]!;
           const def = this.def(node.type);
           const inputKeys: Record<string, string> = {};
-          for (const [name, src] of Object.entries(node.inputs ?? {})) inputKeys[name] = await keyOf(src);
-          const params = await paramsOf(id);
-          const identity = def.identity ? await def.identity(params) : "";
-          return sha(canonical({ t: node.type, v: def.version, p: params, i: inputKeys, id: identity }));
+          for (const [name, src] of Object.entries(node.inputs ?? {})) inputKeys[name] = (await chainOf(src)).at(-1)!;
+          const { base, edits } = splitEdits(await paramsOf(id));
+          const identity = def.identity ? await def.identity(base) : "";
+          // the same key as before edits existed, so nodes without edits keep their results
+          const keys = [sha(canonical({ t: node.type, v: def.version, p: base, i: inputKeys, id: identity }))];
+          for (const step of edits) {
+            const ed = this.editor!;
+            const stepIdentity = ed.identity ? await ed.identity(step) : "";
+            keys.push(sha(canonical({ t: ed.type, v: ed.version, p: step, prev: keys.at(-1), id: stepIdentity })));
+          }
+          return keys;
         })();
         memo.set(id, p);
       }
       return p;
     };
-    return keyOf;
+    return chainOf;
+  }
+
+  /**
+   * What running one node would cost, not counting what feeds it: the parts of it that aren't
+   * made yet (the picture itself and each edit step after the last one that is). Validates them.
+   */
+  private async costOf(
+    graph: Graph, id: string, paramsOf: (id: string) => Promise<Record<string, unknown>>, chainOf: (id: string) => Promise<string[]>,
+  ): Promise<{ usd: number; unknown: boolean; made: boolean }> {
+    const node = graph.nodes[id]!;
+    const def = this.def(node.type);
+    const { base, edits } = splitEdits(await paramsOf(id));
+    const keys = await chainOf(id);
+    // the last result along the node that exists (a node that is never cached counts as made: it is free)
+    let made = -1;
+    for (let i = keys.length - 1; i >= 0; i--) {
+      if ((i === 0 && def.cache === false) || (await this.readCached(keys[i]!))) {
+        made = i;
+        break;
+      }
+    }
+    if (made === keys.length - 1) return { usd: 0, unknown: false, made: true };
+    let usd = 0;
+    let unknown = false;
+    const add = async (d: NodeDef, params: Record<string, unknown>) => {
+      if (!d.paid) return;
+      const c = d.estimateCost ? await d.estimateCost(params) : null;
+      if (c == null) unknown = true;
+      else usd += c;
+    };
+    if (made < 0) {
+      await def.validate?.(base, node.inputs ?? {}, true);
+      await add(def, base);
+    }
+    for (let i = Math.max(made, 0); i < edits.length; i++) {
+      await this.editor!.validate?.(edits[i]!, { image: id }, true);
+      await add(this.editor!, edits[i]!);
+    }
+    return { usd, unknown, made: false };
+  }
+
+  /** What generating one node costs now (its own parts not made yet, not what feeds it). null = can't tell. */
+  async ownCost(graph: Graph, id: string): Promise<number | null> {
+    const paramsOf = this.paramsMemo(graph);
+    const c = await this.costOf(graph, id, paramsOf, this.chains(graph, paramsOf));
+    return c.unknown ? null : c.usd;
   }
 
   private lastPath(project: string, id: string) {
@@ -237,17 +314,17 @@ export class Engine {
   }
 
   async status(graph: Graph, ids: string[]): Promise<NodeStatus[]> {
-    const keyOf = this.keys(graph);
+    const chainOf = this.chains(graph);
     return Promise.all(ids.map(async (id) => {
       const node = graph.nodes[id]!;
       try {
         const def = this.def(node.type);
-        if (def.cache === false) return { id, type: node.type, cached: true };
-        const key = await keyOf(id);
-        const media = await this.readCached(key);
+        const keys = await chainOf(id);
+        if (def.cache === false && keys.length === 1) return { id, type: node.type, cached: true };
+        const media = await this.readCached(keys.at(-1)!);
         return media
           ? { id, type: node.type, cached: true, media }
-          : { id, type: node.type, cached: false, running: inflight.has(key) };
+          : { id, type: node.type, cached: false, running: keys.some((k) => inflight.has(k)) };
       } catch {
         return { id, type: node.type, cached: false };
       }
@@ -258,23 +335,18 @@ export class Engine {
   async plan(graph: Graph, targets: string[]): Promise<Plan> {
     const needed = this.check(graph, targets);
     const paramsOf = this.paramsMemo(graph);
-    const keyOf = this.keys(graph, paramsOf);
+    const chainOf = this.chains(graph, paramsOf);
     const plan: Plan = { needed, toRun: [], cached: [], estimate: 0, unknownCost: [] };
     await Promise.all(needed.map(async (id) => {
-      const node = graph.nodes[id]!;
-      const def = this.def(node.type);
-      if (def.cache !== false && (await this.readCached(await keyOf(id)))) {
+      const def = this.def(graph.nodes[id]!.type);
+      const own = await this.costOf(graph, id, paramsOf, chainOf);
+      if (own.made && (def.cache !== false || (await chainOf(id)).length > 1)) {
         plan.cached.push(id);
         return;
       }
       plan.toRun.push(id);
-      const params = await paramsOf(id);
-      await def.validate?.(params, node.inputs ?? {}, true);
-      if (def.paid) {
-        const c = def.estimateCost ? await def.estimateCost(params) : null;
-        if (c == null) plan.unknownCost.push(id);
-        else plan.estimate += c;
-      }
+      if (own.unknown) plan.unknownCost.push(id);
+      plan.estimate += own.usd;
     }));
     const order = new Map(needed.map((id, i) => [id, i]));
     plan.toRun.sort((a, b) => order.get(a)! - order.get(b)!);
@@ -287,9 +359,77 @@ export class Engine {
     await mkdir(this.cacheDir, { recursive: true });
     this.check(graph, targets);
     const paramsOf = this.paramsMemo(graph);
-    const keyOf = this.keys(graph, paramsOf);
+    const chainOf = this.chains(graph, paramsOf);
+    const keyOf = async (id: string) => (await chainOf(id)).at(-1)!;
     let spent = 0;
     const results = new Map<string, Promise<Media>>();
+
+    /**
+     * One result along a node (what it makes, or one of its edit steps): from the cache, from a run
+     * of the same work already going on, or made now and stored under its key.
+     */
+    const produce = async (id: string, key: string, job: {
+      make(ctx: NodeContext): Promise<Media>;
+      /** What the ledger and the run times record it under (the edit model for an edit step). */
+      as: { type: string; params?: Record<string, unknown> };
+      paid: boolean;
+      /** The node's params that give exactly this result, for its takes. */
+      takeParams: Record<string, unknown>;
+      /** The node's final result, noted as its last result (with the params as they ran, when those differ). */
+      last?: { expanded?: Record<string, unknown> };
+    }): Promise<Media> => {
+      const hit = await this.readCached(key);
+      if (hit) return hit;
+      const running = inflight.get(key);
+      if (running) return running;
+      const node = graph.nodes[id]!;
+      const model = typeof job.as.params?.model === "string" ? job.as.params.model : undefined;
+
+      const work = (async () => {
+        await this.clearError(opts.project, id).catch(() => {});
+        const tmpFiles: string[] = [];
+        let nodeCost = 0;
+        const ctx = this.ctx(id, key, job.as, opts, log, tmpFiles, (c) => { spent += c; nodeCost += c; });
+        const started = performance.now();
+        try {
+          const media = await job.make(ctx);
+          const finalPath = join(this.cacheDir, `${key}${extname(media.path)}`);
+          await rename(media.path, finalPath);
+          const seconds = Number(((performance.now() - started) / 1000).toFixed(1));
+          const stored: Media = { ...media, path: finalPath, stats: { ...(nodeCost ? { cost: nodeCost } : {}), seconds } };
+          // atomic, so the editor (another process) never reads a half-written record
+          const metaTmp = `${this.metaPath(key)}.${process.pid}.tmp`;
+          await Bun.write(metaTmp, JSON.stringify(stored));
+          await rename(metaTmp, this.metaPath(key));
+          if (job.last && !opts.variants?.includes(id)) {
+            await this.writeLast(opts.project, id, { key, params: node.params ?? {}, inputs: node.inputs ?? {}, media: stored, ...job.last }).catch(() => {});
+          }
+          if (job.paid) {
+            // every paid result, so it can be compared with other takes and picked again later
+            const inputKeys = Object.fromEntries(await Promise.all(Object.entries(node.inputs ?? {}).map(async ([name, src]) => [name, await keyOf(src)] as const)));
+            await recordTake(this.root, opts.project, id, {
+              key, type: node.type, params: job.takeParams, inputs: node.inputs ?? {}, input_keys: inputKeys, media: stored,
+              ...(model ? { model } : {}), ...(nodeCost ? { cost: nodeCost } : {}), at: new Date().toISOString(),
+            }).catch((e) => log(`[${id}] could not record this take: ${e}`));
+          }
+          log(`[${id}] done in ${((performance.now() - started) / 1000).toFixed(1)}s`);
+          if (job.paid) {
+            // how long this model takes, for honest waits next time
+            recordDuration(this.root, { project: opts.project, node: id, type: job.as.type, ...(model ? { model } : {}), seconds })
+              .catch((e) => log(`[${id}] could not record how long it took: ${e}`));
+          }
+          return stored;
+        } finally {
+          await Promise.all(tmpFiles.map((f) => rm(f, { force: true })));
+        }
+      })();
+      inflight.set(key, work);
+      try {
+        return await work;
+      } finally {
+        inflight.delete(key);
+      }
+    };
 
     // errors already reported, so a failure is reported on the node where it happened, not again on each node after it
     const reported = new WeakSet<Error>();
@@ -300,8 +440,9 @@ export class Engine {
       p = (async () => {
         const node = graph.nodes[id]!;
         const def = this.def(node.type);
-        const key = await keyOf(id);
-        const params = await paramsOf(id);
+        const keys = await chainOf(id);
+        const full = await paramsOf(id);
+        const { base, edits } = splitEdits(full);
         const entries = await Promise.all(
           Object.entries(node.inputs ?? {}).map(async ([name, src]) => [name, await evaluate(src)] as const),
         );
@@ -312,60 +453,29 @@ export class Engine {
           }
         }
         const inputs = Object.fromEntries(entries);
-        if (def.cache === false) return def.run(params, inputs, this.ctx(id, key, node, opts, log, [], (c) => (spent += c)));
+        const last = { ...(canonical(full) !== canonical(node.params ?? {}) ? { expanded: full } : {}) };
 
-        const hit = await this.readCached(key);
-        if (hit) return hit;
-        const running = inflight.get(key);
-        if (running) return running;
-
-        const work = (async () => {
-          await this.clearError(opts.project, id).catch(() => {});
-          const tmpFiles: string[] = [];
-          let nodeCost = 0;
-          const ctx = this.ctx(id, key, node, opts, log, tmpFiles, (c) => { spent += c; nodeCost += c; });
-          const started = performance.now();
-          try {
-            const media = await def.run(params, inputs, ctx);
-            const finalPath = join(this.cacheDir, `${key}${extname(media.path)}`);
-            await rename(media.path, finalPath);
-            const seconds = Number(((performance.now() - started) / 1000).toFixed(1));
-            const stored: Media = { ...media, path: finalPath, stats: { ...(nodeCost ? { cost: nodeCost } : {}), seconds } };
-            // atomic, so the editor (another process) never reads a half-written record
-            const metaTmp = `${this.metaPath(key)}.${process.pid}.tmp`;
-            await Bun.write(metaTmp, JSON.stringify(stored));
-            await rename(metaTmp, this.metaPath(key));
-            const expanded = canonical(params) !== canonical(node.params ?? {}) ? { expanded: params } : {};
-            if (!opts.variants?.includes(id)) {
-              await this.writeLast(opts.project, id, { key, params: node.params ?? {}, inputs: node.inputs ?? {}, media: stored, ...expanded }).catch(() => {});
-            }
-            if (def.paid) {
-              // every paid result, so it can be compared with other takes and picked again later
-              const inputKeys = Object.fromEntries(await Promise.all(Object.entries(node.inputs ?? {}).map(async ([name, src]) => [name, await keyOf(src)] as const)));
-              const model = typeof node.params?.model === "string" ? node.params.model : undefined;
-              await recordTake(this.root, opts.project, id, {
-                key, type: node.type, params: node.params ?? {}, inputs: node.inputs ?? {}, input_keys: inputKeys, media: stored,
-                ...(model ? { model } : {}), ...(nodeCost ? { cost: nodeCost } : {}), at: new Date().toISOString(),
-              }).catch((e) => log(`[${id}] could not record this take: ${e}`));
-            }
-            log(`[${id}] done in ${((performance.now() - started) / 1000).toFixed(1)}s`);
-            if (def.paid) {
-              // how long this model takes, for honest waits next time
-              const model = typeof node.params?.model === "string" ? node.params.model : undefined;
-              recordDuration(this.root, { project: opts.project, node: id, type: node.type, ...(model ? { model } : {}), seconds })
-                .catch((e) => log(`[${id}] could not record how long it took: ${e}`));
-            }
-            return stored;
-          } finally {
-            await Promise.all(tmpFiles.map((f) => rm(f, { force: true })));
-          }
-        })();
-        inflight.set(key, work);
-        try {
-          return await work;
-        } finally {
-          inflight.delete(key);
+        // what the node itself makes
+        let media: Media;
+        if (def.cache === false) media = await def.run(base, inputs, this.ctx(id, keys[0]!, node, opts, log, [], (c) => (spent += c)));
+        else {
+          media = await produce(id, keys[0]!, {
+            make: (ctx) => def.run(base, inputs, ctx), as: node, paid: !!def.paid,
+            takeParams: keepEdits(node.params ?? {}, 0), ...(edits.length ? {} : { last }),
+          });
         }
+        // then its edits, each from the result before it
+        for (let i = 0; i < edits.length; i++) {
+          if (media.kind !== "image") throw new Error(`Only pictures can be edited, and this makes a ${media.kind}.`);
+          const before = media;
+          const step = edits[i]!;
+          const editor = this.editor!;
+          media = await produce(id, keys[i + 1]!, {
+            make: (ctx) => editor.run(step, { image: before }, ctx), as: { type: editor.type, params: step }, paid: !!editor.paid,
+            takeParams: keepEdits(node.params ?? {}, i + 1), ...(i === edits.length - 1 ? { last } : {}),
+          });
+        }
+        return media;
       })().then((media) => {
         opts.onNodeDone?.(id, media);
         return media;
@@ -398,8 +508,9 @@ export class Engine {
     return { media, spent, errors };
   }
 
+  /** as: what spending is recorded under (the node, or an edit step with its own model). */
   private ctx(
-    id: string, key: string, node: Graph["nodes"][string], opts: RunOptions,
+    id: string, key: string, node: { type: string; params?: Record<string, unknown> }, opts: RunOptions,
     log: (m: string) => void, tmpFiles: string[], onSpend: (usd: number) => void,
   ): NodeContext {
     return {

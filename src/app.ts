@@ -1,9 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { constants, copyFile, cp, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { Engine, canonical, sha, type NodeStatus, type Plan } from "./core/engine.ts";
 import { describe, kindFromPath, probe } from "./core/ffmpeg.ts";
-import { recordSpend, spentOnProject, spentToday } from "./core/ledger.ts";
+import { recordSpend, spentOnProject, spentToday, typicalCost } from "./core/ledger.ts";
 import { contactSheet } from "./core/preview.ts";
 import {
   FormatSchema, MUSIC_SCENE, NODE_ID, TimelineSchema, historyDepth, listProjects, loadProject, projectDir, projectExists,
@@ -23,6 +24,8 @@ import { noteTexts } from "./providers/notes.ts";
 import { fontExists } from "./core/text.ts";
 import type { DataKind, GraphNode, Media, MediaKind } from "./core/types.ts";
 import { registry } from "./nodes/index.ts";
+import { imageEdit } from "./nodes/image-edit.ts";
+import { EDIT_MODELS, EDIT_TYPE, EditStepSchema, hasEdits, splitEdits, type EditStep } from "./core/edits.ts";
 import { PROVIDERS, providerStatus, videoModels } from "./providers/index.ts";
 import {
   chat, imageModels, imagePrice, musicModels, musicPrice, pricePerSecond, speechModels, speechPrice,
@@ -151,6 +154,12 @@ const info = (m: Media, file = m.path): OutputInfo => ({
   ...(m.stats ? { stats: m.stats } : {}),
 });
 
+/** What an edited picture's next run is, for how long it usually takes: one edit with its model. */
+function editAs(node: GraphNode): GraphNode {
+  const last = splitEdits(node.params).edits.at(-1);
+  return { type: EDIT_TYPE, params: last ? { model: last.model } : {} };
+}
+
 /** Every verdict in a storyboard, as one comparable string. */
 function canonicalReviews(sb: Storyboard | undefined): string {
   return canonical([sb?.reviews ?? null, ...(sb?.shots ?? []).map((s) => [s.id, s.reviews ?? null])]);
@@ -178,7 +187,7 @@ export class Studio {
 
   constructor(readonly root: string) {
     this.library = new StudioLibrary(this);
-    this.engine = new Engine(root, registry, (params) => this.library.store.expand(params));
+    this.engine = new Engine(root, registry, (params) => this.library.store.expand(params), imageEdit);
   }
 
   /** Live run progress (for the UI's event stream). Returns an unsubscribe function. */
@@ -627,7 +636,10 @@ export class Studio {
     const list = await this.engine.status(p.graph, ids);
     await Promise.all(list.map(async (s) => {
       const n = p.graph.nodes[s.id]!;
-      if (n.type === "media.load" && typeof n.params?.path === "string" && n.params.path) s.media = (await this.sourceMedia(n.params.path)) ?? undefined;
+      // a file of your own is its own result, unless it has edits: then the result is the last edit's
+      if (n.type === "media.load" && !hasEdits(n.params) && typeof n.params?.path === "string" && n.params.path) {
+        s.media = (await this.sourceMedia(n.params.path)) ?? undefined;
+      }
     }));
     return list;
   }
@@ -897,8 +909,13 @@ export class Studio {
       const n = p.graph.nodes[s.id]!;
       const def = registry[n.type];
       if (s.cached && s.media && def && def.cache !== false) void this.rememberResult(p, s.id, s.media, keyOf);
-      const status = n.type === "media.load" ? (s.media ? "source" : "empty")
+      const edited = hasEdits(n.params);
+      const status = n.type === "media.load" && !n.params?.path ? "empty"
+        : edited ? (s.cached ? "ready" : s.running ? "running" : "not run")
+        : n.type === "media.load" ? (s.media ? "source" : "empty")
         : def?.cache === false ? "source" : s.cached ? "ready" : s.running ? "running" : "not run";
+      // edit steps are paid, whatever the node under them is
+      const paid = !!def?.paid || edited;
       const failure = failures.get(s.id);
       // library tokens filled in; an unknown one is this node's error until it is fixed
       const filled = await this.engine.paramsOf(n).then((params) => ({ params }), (e: Error) => ({ params: n.params ?? {}, error: e.message }));
@@ -911,11 +928,9 @@ export class Studio {
         ...(failure && status === "not run" ? { error: failure.detail, failure } : "error" in filled ? { error: filled.error } : {}),
         ...(await this.previousResult(p, s.id, status)),
         // what generating this one node costs (not counting what feeds it); null = can't tell yet
-        ...(def?.paid && status === "not run"
-          ? { cost: await Promise.resolve(def.estimateCost?.(filled.params) ?? null).catch(() => null) }
-          : {}),
-        // how long one run of it usually takes here
-        ...(def?.paid ? { typical_seconds: (await typicalSeconds(this.root, n, true)).seconds } : {}),
+        ...(paid && status === "not run" ? { cost: await this.engine.ownCost(p.graph, s.id).catch(() => null) } : {}),
+        // how long one run of it usually takes here (for an edited picture: one edit)
+        ...(paid ? { typical_seconds: (await typicalSeconds(this.root, edited ? editAs(n) : n, true)).seconds } : {}),
         // how many versions it has made (src/takes.ts), for the "3 takes" badge
         ...(def?.paid ? { take_count: await this.takes.count(p, s.id, s.cached ? s.media : undefined) } : {}),
       };
@@ -941,11 +956,30 @@ export class Studio {
     };
   }
 
+  /** The change being made to each project in this process, so the next one waits for it. */
+  private changing = new Map<string, Promise<unknown>>();
+  /** Projects whose change the current call is part of (a change that makes another change doesn't wait for itself). */
+  private holding = new AsyncLocalStorage<Set<string>>();
+
+  /**
+   * Loads a project, changes it, saves it. Changes to one project are made one after another:
+   * two at once would each start from the same file, and one would be lost.
+   */
   private async mutate<T>(name: string, fn: (p: Project) => T | Promise<T>): Promise<T> {
-    const p = await loadProject(this.root, name);
-    const result = await fn(p);
-    await saveProject(this.root, p);
-    return result;
+    const held = this.holding.getStore();
+    const change = async () => {
+      const p = await loadProject(this.root, name);
+      const result = await fn(p);
+      await saveProject(this.root, p);
+      return result;
+    };
+    if (held?.has(name)) return change();
+    const before = this.changing.get(name) ?? Promise.resolve();
+    const mine = before.catch(() => {}).then(() => this.holding.run(new Set([...(held ?? []), name]), change));
+    const settled = mine.catch(() => {});
+    this.changing.set(name, settled);
+    void settled.then(() => { if (this.changing.get(name) === settled) this.changing.delete(name); });
+    return mine;
   }
 
   /**
@@ -1519,7 +1553,9 @@ export class Studio {
       const node = p.graph.nodes[id]!;
       const def = registry[node.type];
       const start = Math.max(0, ...Object.values(node.inputs ?? {}).map((src) => finish.get(src) ?? 0));
-      const own = !plan.toRun.includes(id) || def?.cache === false ? 0 : (await typicalSeconds(this.root, node, !!def?.paid)).seconds;
+      const edited = hasEdits(node.params);
+      const own = !plan.toRun.includes(id) || (def?.cache === false && !edited) ? 0
+        : (await typicalSeconds(this.root, edited ? editAs(node) : node, !!def?.paid || edited)).seconds;
       finish.set(id, start + own);
     }
     return Math.round(Math.max(0, ...finish.values()));
@@ -1611,7 +1647,7 @@ export class Studio {
         const outDir = join(this.root, "output", project);
         await mkdir(outDir, { recursive: true });
         for (const [id, m] of Object.entries(res.media)) {
-          if (p.graph.nodes[id]?.type === "media.load") {
+          if (p.graph.nodes[id]?.type === "media.load" && !hasEdits(p.graph.nodes[id]!.params)) {
             run.outputs[id] = info(m);
             continue;
           }
@@ -1703,6 +1739,132 @@ export class Studio {
   // ------------------------------------------------------------ prompt helper
 
   /** Rewrites a rough idea into a prompt the node's model can work with. Costs a fraction of a cent. */
+  // ------------------------------------------------------------ edits: mark parts of a picture and say what to change
+
+  /** A node that makes a picture, with its edit steps. */
+  private async editable(project: string, id: string) {
+    const p = await loadProject(this.root, project);
+    const node = p.graph.nodes[id];
+    if (!node) throw new Error(`node "${id}" not found`);
+    const def = registry[node.type];
+    if (!def || (def.io.gives !== "same" && !def.io.gives.includes("image"))) {
+      throw new Error(`"${id}" doesn't make a picture, so it can't be edited this way.`);
+    }
+    return { p, node, def, ...splitEdits(node.params) };
+  }
+
+  /** An edit step as asked for, checked, with plain words for what is wrong. */
+  private parseStep(raw: unknown): EditStep {
+    const r = EditStepSchema.safeParse(raw);
+    if (!r.success) throw new Error(`This edit isn't complete:\n${z.prettifyError(r.error)}`);
+    return r.data;
+  }
+
+  /**
+   * Notes' pictures kept where they last: one from outside assets/ and library/ (a node's result
+   * in the cache, a file elsewhere in the folder) is copied to assets/edit-refs/ first.
+   */
+  private async durableRefs(step: EditStep): Promise<EditStep> {
+    const notes = await Promise.all(step.notes.map(async (n) => {
+      if (!n.ref) return n;
+      const abs = resolve(this.root, n.ref);
+      const rel = relative(this.root, abs);
+      if (rel.startsWith("..") || !(await Bun.file(abs).exists())) throw new Error(`The picture for note "${n.text.slice(0, 40)}" is missing: ${n.ref}`);
+      if (/^(assets|library)\//.test(rel)) return { ...n, ref: rel };
+      const dest = join("assets", "edit-refs", `${sha(await Bun.file(abs).arrayBuffer()).slice(0, 16)}${extname(abs).toLowerCase() || ".png"}`);
+      await mkdir(join(this.root, "assets", "edit-refs"), { recursive: true });
+      if (!(await Bun.file(join(this.root, dest)).exists())) await copyFile(abs, join(this.root, dest));
+      return { ...n, ref: dest };
+    }));
+    return { ...step, notes };
+  }
+
+  /** Image models that can edit (they take at least two pictures), the ones that edit best first, with what they are good at. */
+  async editModels(): Promise<{ id: string; note?: string; usd: number | null }[]> {
+    const all = (await imageModels()).filter((m) => {
+      const refs = m.supported_parameters.input_references;
+      return refs?.type === "range" && refs.max >= 2;
+    });
+    const known = new Map(EDIT_MODELS.map((m, i) => [m.id, { ...m, i }]));
+    const rows = await Promise.all(all.map(async (m) => ({
+      id: m.id, ...(known.get(m.id) ? { note: known.get(m.id)!.note } : {}),
+      usd: (await imagePrice(m.id).catch(() => null)) ?? (await typicalCost(this.root, m.id)),
+      order: known.get(m.id)?.i ?? EDIT_MODELS.length,
+    })));
+    return rows.sort((a, b) => a.order - b.order || (a.usd ?? 1) - (b.usd ?? 1)).map(({ order: _, ...r }) => r);
+  }
+
+  /**
+   * Every version of a picture: what the node itself makes (version 0), then the result of each
+   * edit step, with what that step asked for. Versions not made yet have no output.
+   */
+  async editHistory(project: string, id: string) {
+    const { p, node, def, edits } = await this.editable(project, id);
+    const chain = await this.engine.chains(p.graph)(id);
+    const versions = await Promise.all(chain.map(async (key, i) => {
+      let media = await this.engine.readCached(key);
+      if (!media && i === 0 && def.cache === false && typeof node.params?.path === "string" && node.params.path) {
+        media = await this.sourceMedia(node.params.path);
+      }
+      return {
+        n: i, key: key.slice(0, 12),
+        ...(media ? { output: info(media, relative(this.root, media.path)) } : {}),
+        ...(i ? { step: edits[i - 1]! } : {}),
+      };
+    }));
+    const [status] = await this.engine.status(p.graph, [id]);
+    const models = await this.editModels();
+    return {
+      node: id, type: node.type, versions, running: !!status?.running,
+      models, default_model: edits.at(-1)?.model ?? models[0]?.id ?? null,
+    };
+  }
+
+  /** The node's params with a new edit step after version `from` (default: after the last one). Later steps are dropped. */
+  private withStep(node: GraphNode, edits: EditStep[], step: EditStep, from?: number): Record<string, unknown> {
+    const at = from ?? edits.length;
+    if (!Number.isInteger(at) || at < 0 || at > edits.length) throw new Error(`there is no version ${at} to edit (versions: 0 to ${edits.length})`);
+    return { ...splitEdits(node.params).base, edits: [...edits.slice(0, at), step] };
+  }
+
+  /** What an edit would run and cost. Spends nothing. */
+  async estimateEdit(project: string, id: string, req: { step: unknown; from?: number }) {
+    const { p, node, edits } = await this.editable(project, id);
+    const params = this.withStep(node, edits, this.parseStep(req.step), req.from);
+    const graph = { nodes: { ...p.graph.nodes, [id]: { ...node, params } } };
+    const plan = await this.engine.plan(graph, [id]);
+    const expected = await this.expectedSeconds({ ...p, graph }, plan);
+    return {
+      ...this.planInfo(plan), expected_seconds: expected, ...(expected ? { usually_takes: aboutTime(expected) } : {}),
+      budget: await this.budget(),
+    };
+  }
+
+  /**
+   * Edits a picture: the step goes on the node after version `from` (steps after it are dropped;
+   * undo brings them back, and their results stay cached), then the node runs. Same spending rules
+   * as any run; nothing changes when they refuse it.
+   */
+  async startEdit(project: string, id: string, req: { step: unknown; from?: number }, guard: SpendGuard, log?: (m: string) => void) {
+    const { p, node, edits } = await this.editable(project, id);
+    const step = await this.durableRefs(this.parseStep(req.step));
+    const params = this.withStep(node, edits, step, req.from);
+    const graph = { nodes: { ...p.graph.nodes, [id]: { ...node, params } } };
+    const plan = await this.engine.plan(graph, [id]);
+    await this.enforce(plan, guard, p);
+    if (guard !== "unlimited" && guard.storyboard) await this.checkStoryboard(p, plan);
+    await this.updateNode(project, id, { params: { edits: params.edits } });
+    return this.startRun(project, { nodes: [id], guard, log });
+  }
+
+  /** Goes back to version n of a picture (0: before any edit). Free: every version is kept, and undo brings the later ones back. */
+  async keepEdits(project: string, id: string, n: number) {
+    const { edits } = await this.editable(project, id);
+    if (!Number.isInteger(n) || n < 0 || n > edits.length) throw new Error(`there is no version ${n} (versions: 0 to ${edits.length})`);
+    await this.updateNode(project, id, { params: { edits: n ? edits.slice(0, n) : null } });
+    return { node: id, version: n, dropped: edits.length - n };
+  }
+
   async improvePrompt(project: string, nodeId: string, text: string) {
     const p = await loadProject(this.root, project);
     const node = p.graph.nodes[nodeId];
@@ -1826,7 +1988,7 @@ export class Studio {
       const p = await loadProject(this.root, project);
       const node = p.graph.nodes[target];
       if (!node) throw new Error(`node "${target}" not found`);
-      if (node.type === "media.load") {
+      if (node.type === "media.load" && !hasEdits(node.params)) {
         const src = await this.sourceMedia(String(node.params?.path));
         if (!src) throw new Error(`file not found: ${node.params?.path}`);
         media = src;
@@ -1912,7 +2074,7 @@ export class Studio {
       } else {
         const node = p.graph.nodes[it.node!];
         if (!node) throw new Error(`node "${it.node}" not found`);
-        const media = node.type === "media.load"
+        const media = node.type === "media.load" && !hasEdits(node.params)
           ? await this.sourceMedia(String(node.params?.path))
           : (await this.engine.status(p.graph, [it.node!]))[0]?.media;
         if (!media) throw new Error(`"${it.node}" has not been generated yet`);

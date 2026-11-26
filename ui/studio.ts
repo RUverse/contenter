@@ -1,7 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { clipTiming, layoutClips } from "../src/core/timing";
 import type {
-  Asset, Clip, Draft, Estimate, Overlay, Sound, Format, ImageModel, Kind, MusicModel, NodeType, Project, ProjectNode, RunSummary, SpeechModel,
+  Asset, Clip, Draft, EditStep, Estimate, Overlay, Sound, Format, ImageModel, Kind, MusicModel, NodeType, Project, ProjectNode, RunSummary, SpeechModel,
   VideoModel,
 } from "./api";
 import { api, money } from "./api";
@@ -175,6 +175,26 @@ export function hasSound(n: ProjectNode): boolean {
 export function nodePicture(n: ProjectNode | undefined): string | null {
   if (!n) return null;
   return n.output?.file ?? (n.type === "media.load" && n.params.path ? String(n.params.path) : null);
+}
+
+/** A picture's edit steps (marked areas and notes, applied in order after the node makes it). */
+export function editsOf(params: Record<string, unknown>): EditStep[] {
+  return Array.isArray(params.edits) ? (params.edits as EditStep[]) : [];
+}
+
+/** The change "Try again" makes: another try of the last edit on an edited picture, else of the node itself. */
+export function retryPatch(params: Record<string, unknown>): Record<string, unknown> {
+  const edits = editsOf(params);
+  const last = edits.at(-1);
+  if (last) return { edits: [...edits.slice(0, -1), { ...last, take: (last.take ?? 0) + 1 }] };
+  return { take: Number(params.take ?? 0) + 1 };
+}
+
+/** Whether a node shows a picture that can be edited: one it made (even out of date) or a photo of yours. */
+export function canEditPicture(n: ProjectNode): boolean {
+  if (n.kind !== "image") return false;
+  if (n.output?.kind === "image" || n.previous?.output.kind === "image") return true;
+  return n.type === "media.load" && !!n.params.path;
 }
 
 /** "google/veo-3.1-lite" → "Veo 3.1 Lite" */

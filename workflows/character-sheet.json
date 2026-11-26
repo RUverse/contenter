@@ -1,0 +1,74 @@
+{
+  "id": "character-sheet",
+  "title": "Character sheet",
+  "description": "A character's reference pictures for consistent videos: a face close-up and a full-body front view you provide, and the three-quarter, side and back views made from them. Adjust the face or the front with Edit picture and the other views follow; then update the library entry from this project.",
+  "cost": "about $0.20",
+  "inputs": [
+    { "id": "face", "label": "Face close-up", "kind": "image", "node": "face", "hint": "Their face, close and sharp: identity, make-up, piercings" },
+    { "id": "front", "label": "Full body, front", "kind": "image", "node": "front", "hint": "Head to toe from the front, standing relaxed, arms down" }
+  ],
+  "fields": [
+    {
+      "id": "who",
+      "label": "Who it is",
+      "default": "The person in the reference pictures",
+      "hint": "A description, or a library character's token such as {{character:name}}",
+      "multiline": true
+    },
+    {
+      "id": "backdrop",
+      "label": "Backdrop",
+      "default": "Plain seamless light grey studio backdrop.",
+      "hint": "The same plain backdrop in every view keeps the person the only thing that matters"
+    }
+  ],
+  "project": {
+    "format": { "width": 1080, "height": 1920, "fps": 30 },
+    "graph": {
+      "nodes": {
+        "face": { "type": "media.load", "params": { "path": "", "expects": "image", "label": "Face close-up" }, "inputs": {} },
+        "front": { "type": "media.load", "params": { "path": "", "expects": "image", "label": "Full body, front" }, "inputs": {} },
+        "three_quarter": {
+          "type": "image.generate",
+          "params": {
+            "model": "google/gemini-nano-banana-2.1",
+            "prompt": "Full-body photograph of exactly the same person as in the reference pictures (image 1 is their face close up, image 2 is their whole figure from the front), now turned three-quarters to their left, about 45 degrees, so we see their front and one side; they look the way they face. They stand relaxed and straight, arms down at their sides, head to toe in frame and centred, with a little space above the head and below the feet. {{who}}. Keep everything exactly as in the references: face, hair colour, cut and length, accessories, jewellery, clothes with their fit and colours, shoes and build. {{backdrop}} Soft even studio light, photorealistic, sharp detail, 50mm lens.",
+            "aspect_ratio": "9:16",
+            "resolution": "2K"
+          },
+          "inputs": { "ref1": "face", "ref2": "front" }
+        },
+        "side": {
+          "type": "image.generate",
+          "params": {
+            "model": "google/gemini-nano-banana-2.1",
+            "prompt": "Full-body photograph of exactly the same person as in the reference pictures (image 1 is their face close up, image 2 is their whole figure from the front), now seen from their left side in a clean full profile, facing the left edge of the picture. They stand relaxed and straight, arms down at their sides, head to toe in frame and centred, with a little space above the head and below the feet. {{who}}. Keep everything exactly as in the references: face, hair colour, cut and length, accessories, jewellery, clothes with their fit, volume and colours, shoes and build. {{backdrop}} Soft even studio light, photorealistic, sharp detail, 50mm lens.",
+            "aspect_ratio": "9:16",
+            "resolution": "2K"
+          },
+          "inputs": { "ref1": "face", "ref2": "front" }
+        },
+        "back": {
+          "type": "image.generate",
+          "params": {
+            "model": "google/gemini-nano-banana-2.1",
+            "prompt": "Full-body photograph of exactly the same person as in the reference pictures (image 1 is their face close up, image 2 is their whole figure from the front), now seen from directly behind: the back of their head and hair, the back of their clothes and how their accessories look from behind; the face is not visible. They stand relaxed and straight, arms down at their sides, head to toe in frame and centred, with a little space above the head and below the feet. {{who}}. Keep everything exactly as in the references: hair colour, cut and length, accessories, clothes with their fit, volume and colours, shoes and build. {{backdrop}} Soft even studio light, photorealistic, sharp detail, 50mm lens.",
+            "aspect_ratio": "9:16",
+            "resolution": "2K"
+          },
+          "inputs": { "ref1": "face", "ref2": "front" }
+        }
+      }
+    },
+    "timeline": { "clips": [], "texts": [] },
+    "ui": {
+      "positions": {
+        "face": { "x": 0, "y": 0 },
+        "front": { "x": 0, "y": 340 },
+        "three_quarter": { "x": 420, "y": -120 },
+        "side": { "x": 420, "y": 220 },
+        "back": { "x": 420, "y": 560 }
+      }
+    }
+  }
+}

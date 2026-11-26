@@ -16,7 +16,7 @@ const LoadParams = z.object({
 const hashes = new Map<string, Promise<string>>();
 
 /** Content hash of a file, computed once per version of it (projects are re-read often, and videos are large). */
-async function fileHash(path: string): Promise<string> {
+export async function fileHash(path: string): Promise<string> {
   const f = Bun.file(resolve(path));
   if (!(await f.exists())) throw new Error(`file not found: ${path}`);
   const stamp = `${resolve(path)}|${f.size}|${f.lastModified}`;

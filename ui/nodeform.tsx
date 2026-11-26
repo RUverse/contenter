@@ -92,7 +92,7 @@ export function RunButton({ node, small }: { node: ProjectNode; small?: boolean 
     return () => clearTimeout(t);
   }, [estimate]);
 
-  if (!def || node.type === "media.load") return null;
+  if (!def || (node.type === "media.load" && !Array.isArray(node.params.edits))) return null;
   const size = small ? "btn small" : "btn";
 
   if (node.status === "running") {

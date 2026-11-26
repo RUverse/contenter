@@ -21,6 +21,7 @@ const file = (root: string) => join(root, ".cache", "durations.jsonl");
 /** A starting guess per kind of node, used until a model has run here. */
 const GUESS: Record<string, number> = {
   "image.generate": 25,
+  "image.edit": 30,
   "video.generate": 180,
   "video.avatar": 180,
   "audio.speech": 15,

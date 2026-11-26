@@ -49,6 +49,7 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 - **Generate** shows what the node costs; the first click works out the full price including any earlier step that isn't made yet, the second click spends. **Improve prompt** rewrites a rough idea into a fuller prompt for well under a cent. **Try again** makes a new version with the same settings.
 - A result you paid for is never dropped from view. Change a node's settings or connections afterwards and its last result stays on the card, marked *Out of date*, with **Generate again** and a link to go back to the settings that made it (free). A node's settings are locked while it is generating.
 - A model menu lists the cheapest models first and greys out the ones that can't do what the node is wired for (for example, a model that can't start from an image). It also shows what is known about the chosen model, such as what it tends to refuse.
+- **Edit picture** (*Edit* on any picture's card, or in its settings): change parts of a picture without adding nodes. Draw a box or paint over an area, and say in a note what should change there; each note gets its own colour and number. A note without marks is for the whole picture. Paste a picture (`⌘V`) onto a note to have it copied, such as a horn or an earring from another photo. *Change only the marked areas* (on by default) pastes the result back inside the marks with soft edges, so nothing else can change. The model is shown the picture with your numbered marks next to the clean one, the way Photoshop's AI markup and Higgsfield's Draw-to-Edit work, since the image models have no masks. Each edit is a new version of the same node: the strip under the picture shows them all. *Use this version* goes back to one for free, *Change this edit* brings its notes back, *Try again* makes another try of the same notes, and *Hold to compare* shows the version before. The card says *2 edits*, and what is wired after the node follows the latest version. Model menus list the models that edit best first (Nano Banana 2.1 for faces and details, GPT Image 2.6 for big changes of shape).
 - **Takes**: every version a paid node makes is kept. In its settings, *2 more tries* and *Try another model…* make new versions without changing the node (price shown first); open one big or two side by side and *Use this one* (free, it's already made). A take made from an earlier version of what feeds the node is marked and can't be used. The card says *3 takes*.
 - **When a node doesn't work**, its card says why in plain words as soon as it happens, with buttons that fix it: remake the start image with Seedream, use another model, ask for sound effects only, make it silent, or try again. A fix only changes settings (`⌘Z` undoes it); Generate shows the price before spending. The provider's own words are under *Details*. Before you spend, *Spend $x* warns about what a model will probably refuse.
 
@@ -65,12 +66,14 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 
 **Library** (tab on the left): styles, prompt snippets and characters you reuse. In any prompt write `{{style:name}}`, `{{prompt:name}}` or `{{character:name}}`; it is filled in when the node runs, and changing the entry makes every node that uses it out of date. *Save to library* under a prompt keeps the selected words; *Save as character* in a picture's settings keeps a person's photos and description. A style can carry a look (*Apply look to this clip*).
 
+**Character sheets.** Video models keep a person the same when they have seen them from every side, so a character can have a sheet: five pictures, each labelled with its view. A face close-up (identity and small details) and the whole figure from the front, three-quarter, side and back, standing relaxed on one plain backdrop. That is the set Kling's own guide asks for (front, side, back and a detail shot), plus the three-quarter view turnaround sheets add. *Make a character sheet* on a character (it needs a face close-up and a front picture) creates a project from the *Character sheet* workflow. The face and the front are the two pictures you adjust, with Edit picture. The three-quarter, side and back views are made from those two and the character's description, so after an adjustment they are out of date and *Generate all missing* makes them again. When they look right, *Update from sheet* copies all five into the library entry. Projects that use the character load those files, so they follow the next time they are generated. *Add to project* adds one node per view (*Pink Devil · Back*); connect the face and front first, and the side or back when a shot sees them from there. A picture node takes up to eight references.
+
 ### Nodes
 
 | in the library | type | takes → gives | |
 |---|---|---|---|
 | Your media | `media.load` | → image, video or audio | a file from `assets/`, or an empty slot to fill |
-| Text → Image, Image → Image | `image.generate` 💲 | text + images → image | reference images keep a person or product the same, or are edited |
+| Text → Image, Image → Image | `image.generate` 💲 | text + images → image | up to 8 reference images keep a person or product the same (a character's sheet, a product, a place), or are edited |
 | Text → Video, Image → Video | `video.generate` 💲 | text + image → video (+ sound) | start and end images; the card says *with sound* or *silent*, and the model menu says which models can make sound |
 | Talking photo | `video.avatar` 💲 | image + text → video + audio | a photo says exactly your script, lip-synced |
 | Voiceover | `audio.speech` 💲 | text → audio | a voice you pick reads your text |
@@ -89,6 +92,7 @@ Free nodes run by themselves as soon as they have what they need. Paid ones (�
 A workflow is a JSON file in `workflows/`: a project's nodes, timeline and layout, the media slots to fill (`inputs`), and the words that get dropped into its prompts (`fields`, written `{{like_this}}`). Starting from one creates a normal project; nothing is generated until you say so.
 
 - **UGC product ad** (`ugc-product-ad`, about $0.90): one product photo in, an 11-second vertical ad out. A creator holds the product and talks to the camera (Talking photo, one clip on the Video lane), two close-ups of the product sit on the Overlay lane while the voice keeps going, with on-screen text and music.
+- **Character sheet** (`character-sheet`, about $0.20): a face close-up and a full-body front picture in; the three-quarter, side and back views out, in the same backdrop and light. Usually started from a library character with *Make a character sheet*.
 - **Umbrella man in New York** (`umbrella-man`, about $0.60): four painterly shots with crossfades and a closing line. One character sheet is connected to every shot, so he looks the same throughout.
 
 *Save as a workflow* in a project's ⋯ menu writes your own, and asks which of the project's words (a product name, a scene description) become fill-in fields.
@@ -141,8 +145,9 @@ You give verdicts in the editor (the agent waits with `wait_for_review`) or tell
 
 | group | tools |
 |---|---|
+| edit | `edit_image` (notes with boxes or brush strokes and a picture to copy from, on any picture node; a new version of the same node), `list_edits` (versions, and the models that edit best), `keep_edits` (go back to a version; free) |
 | discover | `list_node_types`, `list_models` (with notes on what a model refuses), `list_assets` (media and LUTs), `import_asset`, `list_workflows` |
-| library | `list_library`, `get_library_item`, `save_library_item`, `delete_library_item`, `use_character`, `apply_look` |
+| library | `list_library`, `get_library_item`, `save_library_item`, `delete_library_item`, `use_character` (a node per view), `make_character_sheet`, `update_character_from_sheet`, `apply_look` |
 | build | `list_projects`, `create_project`, `create_project_from_workflow`, `get_project`, `add_node` (with `scene`: the clip whose canvas it goes on), `update_node`, `remove_node`, `duplicate_node`, `rename_node`, `save_workflow` (with fill-in fields) |
 | plan | `get_storyboard`, `set_storyboard`, `review`, `wait_for_review`, `set_autopilot` |
 | timeline | `set_timeline` (clips with trims, speed, volume, transitions and camera moves; overlays over the main video; texts; sound track; music; `look`: one grade for the whole video) |
@@ -177,6 +182,7 @@ The CLI has no budget caps, since you run it yourself, but it still writes to th
 - **Interrupted jobs resume.** Video job ids are saved before polling, so a killed run picks up the same job instead of paying again.
 - **Bad settings fail before spending.** Settings are checked against the model's published capabilities first.
 - **One ffmpeg pass per render.** Trims, speed, transitions, text and the sound mix happen in a single command; an unchanged timeline returns the cached render at once.
+- **Prices learned from use.** Models billed by the token (Nano Banana, GPT Image) have no list price, so their estimate is what they cost in your last runs, from the ledger.
 - **Cheap models first.** Model menus are sorted by price, and `config.json` → `promptModel` picks the small text model behind *Improve prompt*; `visionModel` picks the one that drafts a plan from a reference video.
 - **Nothing you paid for is lost.** Every paid result is recorded in `.cache/takes/`, so a version can always be found and used again, and a node's last error is kept in `.cache/last/` until it is fixed.
 - **Refusals are spotted early.** Known model rules (such as Seedance refusing start images with realistic faces it didn't make) are warned about before spending; a refused request costs nothing.

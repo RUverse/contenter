@@ -1,13 +1,16 @@
-import { constants, copyFile, mkdir } from "node:fs/promises";
+import { constants, copyFile, mkdir, rm, utimes } from "node:fs/promises";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import type { Studio } from "./app.ts";
+import { hasEdits } from "./core/edits.ts";
 import { kindFromPath } from "./core/ffmpeg.ts";
 import {
-  LIBRARY_ID, LIBRARY_KINDS, Library, usesEntry,
-  type LibraryEntry, type LibraryItem, type LibraryKind, type Style,
+  CHARACTER_VIEWS, LIBRARY_ID, LIBRARY_KINDS, Library, VIEW_LABELS, usesEntry,
+  type Character, type CharacterView, type LibraryEntry, type LibraryItem, type LibraryKind, type Style,
 } from "./core/library.ts";
-import { listProjects, loadProject, saveProject, type Project } from "./core/project.ts";
+import { sha } from "./core/engine.ts";
+import { listProjects, loadProject, projectExists, saveProject, type Project } from "./core/project.ts";
 import { registry } from "./nodes/index.ts";
+import type { GraphNode } from "./core/types.ts";
 
 /** What can be saved to the library: the entry's fields, and for a character the pictures to copy in. */
 export interface LibrarySave {
@@ -173,7 +176,8 @@ export class StudioLibrary {
       const n = p.graph.nodes[node];
       if (!n) throw new Error(`node "${node}" not found`);
       let path: string | undefined;
-      if (n.type === "media.load") path = n.params?.path ? resolve(this.studio.root, String(n.params.path)) : undefined;
+      // a file of your own is its own picture, unless it was edited: then the last edit is
+      if (n.type === "media.load" && !hasEdits(n.params)) path = n.params?.path ? resolve(this.studio.root, String(n.params.path)) : undefined;
       else path = (await this.studio.engine.status(p.graph, [node]))[0]?.media?.path;
       if (!path || !(await Bun.file(path).exists())) throw new Error(`"${node}" has no picture yet: generate it first.`);
       if (kindFromPath(path) !== "image") throw new Error(`"${node}" makes ${kindFromPath(path)}, not a picture.`);
@@ -201,6 +205,141 @@ export class StudioLibrary {
     return this.store.write({ ...(stored(item) as Extract<LibraryEntry, { kind: "character" }>), images });
   }
 
+  /** Which picture shows which view: the labelled ones, else (an entry from before views) the first is the face and the second the front. */
+  private viewPaths(item: LibraryItem): Partial<Record<CharacterView, string>> {
+    if (item.kind !== "character" || !item.paths?.length) return {};
+    const out: Partial<Record<CharacterView, string>> = {};
+    if (item.views && Object.keys(item.views).length) {
+      item.images.forEach((img, i) => { const v = item.views?.[img]; if (v && !out[v]) out[v] = item.paths![i]!; });
+      return out;
+    }
+    if (item.paths[0]) out.face = item.paths[0];
+    if (item.paths[1]) out.front = item.paths[1];
+    return out;
+  }
+
+  /**
+   * A character's sheet: a project from the "character-sheet" workflow, made from their face
+   * close-up and full-body front picture, with their token in every prompt (editing the entry's
+   * description reaches every view). The two pictures are copied into assets/characters/<id>/, so
+   * the sheet owns them and updating the library from it never changes what it starts from. The
+   * entry is linked to the project. Nothing is generated: the views are made on Generate.
+   */
+  async makeSheet(id: string, opts: { face?: string; front?: string; backdrop?: string } = {}) {
+    const item = await this.store.need("character", id);
+    if (item.kind !== "character") throw new Error(`"${id}" is not a character`);
+    if (item.source && (await projectExists(this.studio.root, item.source.project))) {
+      throw new Error(`${item.title} already has a character sheet: the project "${item.source.project}". Adjust it there, then update the library from it.`);
+    }
+    const known = this.viewPaths(item);
+    const face = opts.face ?? known.face;
+    const front = opts.front ?? known.front;
+    if (!face || !front) {
+      throw new Error(`${item.title} needs two pictures first: a face close-up and a full-body front view (save them to the character, or pass them).`);
+    }
+    const dir = join("assets", "characters", id);
+    await mkdir(join(this.studio.root, dir), { recursive: true });
+    const own = async (src: string, view: CharacterView) => {
+      const abs = resolve(this.studio.root, src);
+      if (!(await Bun.file(abs).exists())) throw new Error(`file not found: ${src}`);
+      const dest = join(dir, `${view}${extname(abs).toLowerCase() || ".png"}`);
+      await copyFile(abs, join(this.studio.root, dest), constants.COPYFILE_FICLONE);
+      return dest;
+    };
+    const title = `${item.title} · character sheet`;
+    const p = await this.studio.createProjectTitled(title, {
+      workflow: "character-sheet",
+      inputs: { face: await own(face, "face"), front: await own(front, "front") },
+      fields: { who: item.token, ...(opts.backdrop?.trim() ? { backdrop: opts.backdrop.trim() } : {}) },
+    });
+    const source = { project: p.name, nodes: { face: "face", front: "front", "three-quarter": "three_quarter", side: "side", back: "back" } };
+    await this.store.write({ ...(stored(item) as Character), source });
+    return {
+      project: p.name, title, views: source.nodes,
+      next: "Generate the three-quarter, side and back views in that project (Generate all missing), check them, then update the library from it. " +
+        "To adjust the character, use Edit picture on the face or the front: the other views go out of date and are made again from them.",
+    };
+  }
+
+  /**
+   * Copies each view's current picture from the character's sheet into the library entry, as
+   * <view>.<ext>, replacing the previous picture of that view (projects that use the character
+   * load the same file, so they follow, going out of date). Views that aren't made yet keep their
+   * previous picture. Says which views changed.
+   */
+  async updateFromSheet(id: string) {
+    const item = await this.store.need("character", id);
+    if (item.kind !== "character") throw new Error(`"${id}" is not a character`);
+    if (item.builtin) throw new Error(`${item.title} is built in; save your own version first.`);
+    if (!item.source) throw new Error(`${item.title} has no character sheet yet: make one first.`);
+    if (!(await projectExists(this.studio.root, item.source.project))) throw new Error(`${item.title}'s sheet, the project "${item.source.project}", is gone.`);
+    const p = await loadProject(this.studio.root, item.source.project);
+    const dir = join(this.studio.root, "library", "characters", item.id);
+    await mkdir(dir, { recursive: true });
+    const before = this.viewPaths(item);
+    const hashOf = async (path: string) => sha(await Bun.file(path).arrayBuffer());
+    const images: string[] = [];
+    const views: Record<string, CharacterView> = {};
+    const changed: CharacterView[] = [];
+    const notMade: CharacterView[] = [];
+    for (const view of CHARACTER_VIEWS) {
+      const nodeId: string | undefined = item.source.nodes[view];
+      const node: GraphNode | undefined = nodeId ? p.graph.nodes[nodeId] : undefined;
+      let src: string | undefined;
+      if (node) {
+        if (node.type === "media.load" && !hasEdits(node.params)) src = node.params?.path ? resolve(this.studio.root, String(node.params.path)) : undefined;
+        else src = (await this.studio.engine.status(p.graph, [nodeId!]))[0]?.media?.path;
+      }
+      const old = before[view] ? resolve(this.studio.root, before[view]!) : undefined;
+      if (!src || !(await Bun.file(src).exists())) {
+        if (nodeId) notMade.push(view);
+        // keep the picture it had
+        if (old && (await Bun.file(old).exists())) { const name = basename(old); images.push(name); views[name] = view; }
+        continue;
+      }
+      if (kindFromPath(src) !== "image") throw new Error(`"${nodeId}" makes ${kindFromPath(src)}, not a picture.`);
+      const name = `${view}${extname(src).toLowerCase() || ".png"}`;
+      const dest = join(dir, name);
+      const hash = await hashOf(src);
+      // changed: another picture than the entry showed for this view before
+      if (!(old && (await Bun.file(old).exists()) && (await hashOf(old)) === hash)) changed.push(view);
+      if (!((await Bun.file(dest).exists()) && (await hashOf(dest)) === hash)) {
+        // one file per view: a picture of another type replaces it
+        for (const ext of [".png", ".jpg", ".jpeg", ".webp"]) if (`${view}${ext}` !== name) await rm(join(dir, `${view}${ext}`), { force: true });
+        await copyFile(src, dest);
+        // dated now, not when the source was made, so everything keyed on the file's date sees the new picture
+        const now = new Date();
+        await utimes(dest, now, now);
+      }
+      images.push(name);
+      views[name] = view;
+    }
+    const written = await this.store.write({ ...(stored(item) as Character), images, views });
+    // a view saved as another file type has a new name: projects that load the old file load the new one
+    const renamed = new Map<string, string>();
+    for (const [view, oldPath] of Object.entries(before)) {
+      const now = images.find((img) => views[img] === view);
+      const newPath = now ? join("library", "characters", item.id, now) : undefined;
+      if (oldPath && newPath && oldPath !== newPath && !(await Bun.file(resolve(this.studio.root, oldPath)).exists())) renamed.set(oldPath, newPath);
+    }
+    const repointed: { project: string; nodes: string[] }[] = [];
+    if (renamed.size) {
+      for (const name of await listProjects(this.studio.root)) {
+        const proj = await loadProject(this.studio.root, name).catch(() => null);
+        if (!proj) continue;
+        const hit = Object.entries(proj.graph.nodes).filter(([, n]) => n.type === "media.load" && renamed.has(String(n.params?.path ?? "")));
+        if (!hit.length) continue;
+        for (const [, n] of hit) n.params = { ...n.params, path: renamed.get(String(n.params!.path))! };
+        await saveProject(this.studio.root, proj);
+        repointed.push({ project: name, nodes: hit.map(([id]) => id) });
+      }
+    }
+    return {
+      character: item.id, project: p.name, changed, unchanged: CHARACTER_VIEWS.filter((v) => Object.values(views).includes(v) && !changed.includes(v)),
+      ...(notMade.length ? { not_made_yet: notMade } : {}), ...(repointed.length ? { repointed } : {}), pictures: written.paths,
+    };
+  }
+
   /**
    * Puts a character in a project: one shared node (no canvas of its own) per picture, named after
    * the character, ready to connect as a reference. Pictures already in the project are reused.
@@ -209,13 +348,16 @@ export class StudioLibrary {
     const item = await this.store.need("character", id);
     if (!item.paths?.length) throw new Error(`${item.title} has no pictures yet. Add one with "Save as character" on an image node.`);
     const p = await loadProject(this.studio.root, project);
-    const nodes: { id: string; path: string; added: boolean }[] = [];
-    for (const path of item.paths) {
+    const nodes: { id: string; path: string; added: boolean; view?: CharacterView }[] = [];
+    const views = item.kind === "character" ? item.views ?? {} : {};
+    for (const [i, path] of item.paths.entries()) {
+      const view = views[item.kind === "character" ? item.images[i]! : ""];
       const have = Object.entries(p.graph.nodes).find(([, n]) => n.type === "media.load" && n.params?.path === path);
-      if (have) { nodes.push({ id: have[0], path, added: false }); continue; }
-      const nid = freeId(p, id);
-      p.graph.nodes[nid] = { type: "media.load", params: { path, label: item.title.slice(0, 60) }, inputs: {} };
-      nodes.push({ id: nid, path, added: true });
+      if (have) { nodes.push({ id: have[0], path, added: false, ...(view ? { view } : {}) }); continue; }
+      const nid = freeId(p, view ? `${id}_${view}` : id);
+      const label = view ? `${item.title} · ${VIEW_LABELS[view]}` : item.title;
+      p.graph.nodes[nid] = { type: "media.load", params: { path, label: label.slice(0, 60) }, inputs: {} };
+      nodes.push({ id: nid, path, added: true, ...(view ? { view } : {}) });
     }
     if (nodes.some((n) => n.added)) {
       this.studio.engine.check(p.graph, nodes.map((n) => n.id));
@@ -223,7 +365,8 @@ export class StudioLibrary {
     }
     return {
       token: item.token, nodes,
-      hint: `Connect ${nodes.length === 1 ? "this node" : "these nodes"} to a reference input (ref1…) of image.generate or video.generate, and put ${item.token} in its prompt.`,
+      hint: `Connect ${nodes.length === 1 ? "this node" : "these nodes"} to a reference input (ref1…) of image.generate or video.generate, and put ${item.token} in its prompt.` +
+        (nodes.some((n) => n.view) ? " Give the face close-up and the front first; add the side or back view when the shot shows them from that angle." : ""),
     };
   }
 

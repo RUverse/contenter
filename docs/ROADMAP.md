@@ -20,6 +20,8 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 - Run failures explained as they happen, with one-click fixes, model notes and warnings before spending
 - Copy a video you like: take, cut and camera-move analysis, a drafted plan, side-by-side comparison
 - Autopilot and a spending cap per project; workflows saved with fill-in fields; how long each model usually takes
+- Character sheets: face close-up, front, three-quarter, side and back views made from two masters in their own project, linked to the library entry and updated from it in one step
+- Edit picture: mark areas with boxes or a brush, a note per area (with a picture to copy from), only the marked areas change; every edit is a cached version of the same node, for the editor and the agent (`edit_image`)
 
 ## Next
 

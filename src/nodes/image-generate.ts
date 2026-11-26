@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { probe } from "../core/ffmpeg.ts";
 import type { Media, NodeDef } from "../core/types.ts";
-import { fileToDataUrl, generateImage, imageModel, imagePrice } from "../providers/openrouter.ts";
+import { ROOT } from "../core/env.ts";
+import { typicalCost } from "../core/ledger.ts";
+import { fileToDataUrl, generateImage, imageModel, imagePrice, type ImageResult } from "../providers/openrouter.ts";
 
 const Params = z.object({
   model: z.string().describe("OpenRouter image model id (list_models kind=image). Cheap default: bytedance-seed/seedream-5-0-flash"),
@@ -13,9 +15,10 @@ const Params = z.object({
 }).strict();
 
 type P = z.infer<typeof Params>;
-const REFS = ["ref1", "ref2", "ref3", "ref4"] as const;
+/** Eight: a character sheet (face, front, three-quarter, side, back) plus a product, a place or a style. */
+const REFS = ["ref1", "ref2", "ref3", "ref4", "ref5", "ref6", "ref7", "ref8"] as const;
 
-function sniffExt(bytes: Uint8Array): string {
+export function sniffExt(bytes: Uint8Array): string {
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return "png";
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return "jpg";
   if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57) return "webp";
@@ -31,6 +34,19 @@ function checkEnum(m: Awaited<ReturnType<typeof imageModel>>, key: string, value
   }
 }
 
+/** The picture an image API call returned. */
+export async function imageBytes(res: ImageResult): Promise<Uint8Array> {
+  const first = res.data?.[0];
+  if (first?.b64_json) return Buffer.from(first.b64_json, "base64");
+  if (first?.url) return new Uint8Array(await (await fetch(first.url, { signal: AbortSignal.timeout(120_000) })).arrayBuffer());
+  throw new Error("image API returned no image");
+}
+
+/** What one picture from a model costs: its listed price, or for models billed by the token what it usually cost here. */
+export async function imageCost(model: string): Promise<number | null> {
+  return (await imagePrice(model)) ?? (await typicalCost(ROOT, model));
+}
+
 /** Text (+ optional reference images) → image through OpenRouter's image API. */
 export const imageGenerate: NodeDef<P> = {
   type: "image.generate",
@@ -39,7 +55,7 @@ export const imageGenerate: NodeDef<P> = {
   group: "image",
   hint: "A new picture from your description. Connect a photo to keep a person or product the same, or to edit it.",
   description:
-    "Text → image, or text + reference images → image (connect up to 4 images to ref1..ref4). Use it to put a " +
+    "Text → image, or text + reference images → image (connect up to 8 images to ref1..ref8; the model must take that many, see list_models). Use it to put a " +
     "character into a new scene or pose for a first frame, keeping their identity from the reference. Paid.",
   category: "generate",
   paid: true,
@@ -61,7 +77,7 @@ export const imageGenerate: NodeDef<P> = {
     if (p.seed !== undefined && !m.supported_parameters.seed) throw new Error(`${m.id} does not accept a seed`);
   },
 
-  estimateCost: (p) => imagePrice(p.model),
+  estimateCost: (p) => imageCost(p.model),
 
   async run(p, inputs, ctx) {
     const m = await imageModel(p.model);
@@ -82,11 +98,7 @@ export const imageGenerate: NodeDef<P> = {
 
     ctx.log(`generating with ${m.id}${refs.length ? ` (+${refs.length} reference)` : ""}`);
     const res = await generateImage(body);
-    const first = res.data?.[0];
-    let bytes: Uint8Array;
-    if (first?.b64_json) bytes = Buffer.from(first.b64_json, "base64");
-    else if (first?.url) bytes = new Uint8Array(await (await fetch(first.url, { signal: AbortSignal.timeout(120_000) })).arrayBuffer());
-    else throw new Error("image API returned no image");
+    const bytes = await imageBytes(res);
 
     const out = ctx.tmpPath(sniffExt(bytes));
     await Bun.write(out, bytes);

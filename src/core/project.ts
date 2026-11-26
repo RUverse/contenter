@@ -210,7 +210,8 @@ const stamp = () => `${Date.now().toString().padStart(14, "0")}-${process.pid}-$
 async function writeProjectFile(root: string, project: Project): Promise<void> {
   const dir = projectDir(root, project.name);
   await mkdir(dir, { recursive: true });
-  const tmp = join(dir, `.project.json.${process.pid}.tmp`);
+  // unique per save: two saves at once in one process must not write the same temp file
+  const tmp = join(dir, `.project.json.${stamp()}.tmp`);
   await Bun.write(tmp, JSON.stringify(ProjectSchema.parse(project), null, 2) + "\n");
   await rename(tmp, join(dir, "project.json")); // atomic: the UI/CLI never sees a half-written file
 }

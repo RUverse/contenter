@@ -8,10 +8,11 @@ import { LookInspector, SaveAsField } from "./LookInspector";
 import { ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft } from "./nodeform";
 import { Signature } from "./Sig";
 import {
-  FORMATS, TEXT_FIELD, capabilityOptions, consumersOf, nodeName, outputKind, replaceTargets, sceneTitle, soundLabel, useStudio,
+  FORMATS, TEXT_FIELD, canEditPicture, capabilityOptions, consumersOf, editsOf, nodeName, outputKind, replaceTargets, retryPatch, sceneTitle, soundLabel, useStudio,
 } from "./studio";
 import { removeSelected, splitAtPlayhead } from "./Timeline";
 import { Takes } from "./Takes";
+import { EditPictureButton } from "./EditImage";
 
 export function Inspector() {
   const s = useStudio();
@@ -287,14 +288,28 @@ function NodeInspector({ node }: { node: ProjectNode }) {
 
       {!out && node.previous && <StaleNote node={node} />}
 
-      {node.type !== "media.load" && (
+      {(node.type !== "media.load" || editsOf(node.params).length > 0) && (
         <div className="run-row">
           {node.status === "ready" ? (
             <>
               <span className="up-to-date">Up to date</span>
-              {def.paid && <button type="button" className="btn ghost small" onClick={() => set({ take: Number(draft.take ?? 0) + 1 })} title="Same settings, a new try">Try again</button>}
+              {(def.paid || editsOf(node.params).length > 0) && (
+                <button type="button" className="btn ghost small" onClick={() => set(retryPatch(draft))}
+                  title={editsOf(node.params).length ? "The last edit again, a new try" : "Same settings, a new try"}>Try again</button>
+              )}
             </>
           ) : <RunButton node={node} />}
+        </div>
+      )}
+
+      {node.kind === "image" && (
+        <div className="edit-row">
+          <EditPictureButton node={node} />
+          <span className="hint" hidden={!canEditPicture(node)}>
+            {editsOf(node.params).length
+              ? `Edited ${editsOf(node.params).length === 1 ? "once" : `${editsOf(node.params).length} times`}. Every version is kept.`
+              : "Mark parts of it and say what to change."}
+          </span>
         </div>
       )}
 

@@ -3,7 +3,7 @@ import {
   api, mediaUrl, money, thumbUrl, waveUrl, type OutputInfo, type ProjectNode, type Take, type TakesEstimate, type TakesList, type TakesRequest,
 } from "./api";
 import { saveEdits } from "./nodeform";
-import { coerceForModel, modelName, modelOptions, useStudio } from "./studio";
+import { coerceForModel, editsOf, modelName, modelOptions, useStudio } from "./studio";
 
 /** How many new tries "more tries" makes. */
 const TRIES = 2;
@@ -131,13 +131,21 @@ function TryButton({ node, req, label, title, onStarted }: {
 function ModelTries({ node, onStarted }: { node: ProjectNode; onStarted(): void }) {
   const s = useStudio();
   const [chosen, setChosen] = useState<string[]>([]);
-  const options = modelOptions(s, node, node.params).filter((o) => !o.blocked && o.id !== node.params.model);
+  // an edited picture: other models for its last edit (ones that take pictures), leaving the picture under it as it is
+  const lastEdit = editsOf(node.params).at(-1);
+  const options = lastEdit
+    ? s.imageModels.filter((m) => m.max_references >= 2 && m.id !== lastEdit.model).map((m) => ({
+      id: m.id, label: modelName(m.id), price: typeof m.usd_per_image === "number" ? money(m.usd_per_image) : "priced by use",
+    }))
+    : modelOptions(s, node, node.params).filter((o) => !o.blocked && o.id !== node.params.model);
   if (!options.length) return <p className="hint">No other model can do what this node is wired for.</p>;
-  const req: TakesRequest = { variants: chosen.map((id) => ({ model: id, params: coerceForModel(s, node.type, node.params, id) })) };
+  const req: TakesRequest = {
+    variants: chosen.map((id) => (lastEdit ? { model: id } : { model: id, params: coerceForModel(s, node.type, node.params, id) })),
+  };
   const flip = (id: string) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   return (
     <div className="take-models">
-      <p className="hint">Each one is made with this node's settings. The node keeps its own model until you pick a take. Cheapest first.</p>
+      <p className="hint">{lastEdit ? "Each one makes the last edit again with another model, from the same picture." : "Each one is made with this node's settings."} The node keeps its own model until you pick a take. Cheapest first.</p>
       <ul>
         {options.map((o) => {
           const on = chosen.includes(o.id);
