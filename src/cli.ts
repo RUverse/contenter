@@ -32,6 +32,9 @@ async function runOrRender(render: boolean) {
   await run.promise;
   for (const [id, o] of Object.entries(run.outputs)) console.log(`→ ${id}: ${o.file}`);
   if (run.reel) console.log(`→ reel (${run.reel.duration}s${run.reel.cached ? ", unchanged" : ""}): ${run.reel.file}`);
+  for (const [id, f] of Object.entries(run.failures)) {
+    console.log(`✗ ${id}: ${f.title}${f.hint ? ` ${f.hint}` : ""}${f.fixes.length ? ` (fixes: ${f.fixes.map((x) => x.label).join("; ")})` : ""}`);
+  }
   if (run.status !== "done") process.exitCode = 1;
 }
 
@@ -49,7 +52,12 @@ try {
   else if (cmd === "render") await runOrRender(true);
   else if (cmd === "models") {
     const kind = flags.has("--image") ? "image" : flags.has("--speech") ? "speech" : flags.has("--music") ? "music" : "video";
-    table(await studio.models(kind, { aspectRatio: flagValue("--aspect"), limit: 60 }));
+    const rows = (await studio.models(kind, { aspectRatio: flagValue("--aspect"), limit: 60 })) as ({ id: string; notes?: string[] } & Record<string, unknown>)[];
+    table(rows.map(({ notes: _, ...r }) => r));
+    // what is known to make a model refuse a request, once per note
+    const noted = new Map<string, string[]>();
+    for (const r of rows) for (const n of r.notes ?? []) noted.set(n, [...(noted.get(n) ?? []), r.id]);
+    for (const [n, ids] of noted) console.log(`\nnote (${ids.join(", ")}): ${n}`);
   } else if (cmd === "projects") console.log((await studio.listProjects()).join("\n"));
   else console.log(USAGE);
 } catch (e) {

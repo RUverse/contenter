@@ -9,6 +9,7 @@ import { z } from "zod";
 import { Studio } from "./app.ts";
 import { ROOT, setupEnv } from "./core/env.ts";
 import { AudioClipSchema, ClipSchema, MusicSchema, OverlaySchema, TextSchema } from "./core/project.ts";
+import { FIX_IDS } from "./core/refusals.ts";
 
 console.log = console.error;
 await setupEnv();
@@ -37,6 +38,7 @@ A still ad uses kind "still": each shot is one finished image (media.fit to the 
 If the user only wants a quick edit to an existing project (retime a clip, change a prompt), just do it; the storyboard is for making new pieces.
 
 Running: estimate, then run_nodes with max_cost_usd >= the estimate. Video takes ~20s-5min; if status is "running", call get_run. Check every result with preview before building on it: change the prompt, bump "take" for another try, or trim it on the timeline.
+Read the warnings that estimate and run_nodes return (and the notes on models in list_models): they say what a model will probably refuse, e.g. Seedance and realistic faces. When a node fails, get_run and get_project explain it under failures (a plain title, the provider's words and the fixes that fit); apply_fix applies one. A refused request costs nothing, but retrying the same request is usually refused again.
 
 Cost rules:
 - Only generate nodes cost money. Finished nodes are cached; re-running them is free, so never recreate a node just to reuse its output.
@@ -82,7 +84,7 @@ server.registerTool("list_node_types", {
 
 server.registerTool("list_models", {
   title: "List AI models",
-  description: "Video, image, speech (with their voices) or music models on OpenRouter: what each takes and gives, capabilities and prices, cheapest first.",
+  description: "Video, image, speech (with their voices) or music models on OpenRouter: what each takes and gives, capabilities and prices, cheapest first. notes: what is known to make a model refuse a request (read them before choosing).",
   inputSchema: {
     kind: z.enum(["video", "image", "speech", "music"]),
     aspect_ratio: z.string().optional().describe('only models supporting this, e.g. "9:16"'),
@@ -289,7 +291,7 @@ server.registerTool("set_timeline", {
 
 server.registerTool("estimate", {
   title: "Estimate cost",
-  description: "What would run and the estimated cost, without spending anything. Default targets: the timeline's clips.",
+  description: "What would run and the estimated cost, without spending anything. Default targets: the timeline's clips. warnings: what the models will probably refuse (never blocks; fix it first or tell the user).",
   inputSchema: { project, nodes: z.array(z.string()).optional() },
   annotations: { ...readOnly, openWorldHint: true },
 }, handler(async (a) => studio.estimate(a.project, a.nodes)));
@@ -311,6 +313,24 @@ server.registerTool("run_nodes", {
   });
   return studio.waitRun(run.id, a.wait_seconds ?? 60);
 }));
+
+server.registerTool("apply_fix", {
+  title: "Apply a fix to a failed node",
+  description:
+    "Fix a node that didn't work, using one of the fixes its failure offers (get_run or get_project → failures). " +
+    "remake_start_image: the image.generate that makes the video's start image switches to the image model the video model trusts " +
+    "(Seedream 5.5 for Seedance) and drops its reference images, keeping the prompt (the character may look different). " +
+    "switch_video_model: another video model (pass model, e.g. the one the fix names; settings move to what it supports). " +
+    "sound_effects_only: adds \"Sound effects only, no music.\" to the prompt. turn_off_sound: generate_audio=false. " +
+    "try_again: bumps take. Free and undoable like any edit; nothing runs. Returns the new estimate: then run_nodes.",
+  inputSchema: {
+    project,
+    node: z.string().describe("the node that failed (the key in failures)"),
+    fix: z.enum(FIX_IDS),
+    model: z.string().optional().describe("switch_video_model: the video model to use (default: the cheapest that fits)"),
+  },
+  annotations: edit,
+}, handler(async (a) => studio.applyFix(a.project, a.node, a.fix, { model: a.model })));
 
 server.registerTool("render_reel", {
   title: "Render reel",
