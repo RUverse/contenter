@@ -32,3 +32,16 @@ export async function spentToday(root: string): Promise<number> {
   }
   return total;
 }
+
+/** USD spent on one project, ever (what its spending cap is measured against). */
+export async function spentOnProject(root: string, project: string): Promise<number> {
+  const f = Bun.file(file(root));
+  if (!(await f.exists())) return 0;
+  let total = 0;
+  for (const line of (await f.text()).split("\n")) {
+    if (!line) continue;
+    const e = JSON.parse(line) as SpendEntry;
+    if (e.project === project) total += e.cost;
+  }
+  return total;
+}

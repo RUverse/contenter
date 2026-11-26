@@ -47,6 +47,8 @@ export interface ProjectNode {
   failure?: Failure;
   /** What generating it costs, when it is paid and not generated yet (null = unknown). */
   cost?: number | null;
+  /** Paid nodes: how long one run usually takes here, in seconds. */
+  typical_seconds?: number;
 }
 
 export const TRANSITIONS = ["crossfade", "fade-black", "fade-white", "slide-left", "slide-up", "wipe-left", "zoom", "blur"] as const;
@@ -100,7 +102,8 @@ export interface LayoutClip {
 export type Stage = "plan" | "stills" | "motion" | "edit" | "done";
 /** todo: nothing to look at yet; waiting: ready for the user; approved / changes: the user's verdict on what is there now. */
 export type ReviewState = "todo" | "waiting" | "approved" | "changes";
-export interface ItemView { state: ReviewState; note?: string; lastNote?: string; by?: "editor" | "agent" }
+/** by: "editor" you, "agent" your words passed on by your agent, "autopilot" your agent on its own. */
+export interface ItemView { state: ReviewState; note?: string; lastNote?: string; by?: "editor" | "agent" | "autopilot" }
 export interface StepView extends ItemView {
   node?: string; file?: string; kind?: Kind;
   /** It isn't there because it, or a node it is made from (`failure.node`), didn't work. */
@@ -120,6 +123,9 @@ export interface Storyboard {
   final?: ItemView & { file?: string };
   next: string[];
   turn: "user" | "agent" | "nobody";
+  /** The go-ahead you gave your agent; null = it asks you at every step. */
+  autopilot?: Autopilot | null;
+  spending?: ProjectSpending;
 }
 export type Verdict = "approved" | "changes" | "clear";
 
@@ -152,6 +158,8 @@ export interface Project {
   last_render: string | null;
   history: { undo: number; redo: number };
   budget: Budget;
+  /** What this project has spent, against its cap. */
+  spending: ProjectSpending;
 }
 
 export interface JsonSchema {
@@ -191,6 +199,9 @@ export interface Estimate {
   /** What the models will probably refuse. Never blocks. */
   warnings?: RunWarning[];
   budget: Budget;
+  /** How long it usually takes, in seconds. */
+  expected_seconds?: number;
+  project_budget?: ProjectSpending;
 }
 
 export type FixId = "remake_start_image" | "switch_video_model" | "sound_effects_only" | "turn_off_sound" | "try_again";
@@ -223,6 +234,8 @@ export interface RunSummary {
   failures?: Record<string, Failure>;
   warnings?: RunWarning[];
   log_tail: string[];
+  /** How long it usually takes, in seconds. */
+  expected_seconds?: number;
 }
 
 export interface VideoModel {
@@ -308,8 +321,8 @@ export const api = {
   renameProject: (name: string, title: string) => call<unknown>("PATCH", P(name), { title }),
   deleteProject: (name: string) => call<unknown>("DELETE", P(name)),
   duplicateProject: (name: string) => call<{ name: string; title: string }>("POST", `${P(name)}/duplicate`, {}),
-  saveWorkflow: (name: string, body: { title: string; description?: string }) =>
-    call<{ id: string; title: string; file: string }>("POST", `${P(name)}/workflow`, body),
+  saveWorkflow: (name: string, body: { title: string; description?: string; fields?: WorkflowFieldSpec[] }) =>
+    call<{ id: string; title: string; file: string; fields: { id: string; label: string; places: number }[] }>("POST", `${P(name)}/workflow`, body),
   undo: (name: string) => call<unknown>("POST", `${P(name)}/undo`),
   redo: (name: string) => call<unknown>("POST", `${P(name)}/redo`),
   draft: (name: string) => call<Draft>("POST", `${P(name)}/draft`),
@@ -343,6 +356,11 @@ export const api = {
   applyFix: (project: string, id: string, fix: FixId, model?: string) =>
     call<{ fix: FixId; changed: string[]; message: string; estimate?: { will_run: string[]; estimated_cost_usd: number; warnings?: RunWarning[] } }>(
       "POST", `${P(project)}/nodes/${encodeURIComponent(id)}/fix`, { fix, ...(model ? { model } : {}) }),
+  /** Turn autopilot on for these stages (with the project's cap), or off with []. */
+  setAutopilot: (project: string, body: { approve: AutopilotStage[]; cap_usd?: number }) =>
+    call<{ autopilot: Autopilot | null; spending: ProjectSpending }>("PUT", `${P(project)}/autopilot`, body),
+  /** The most this project may spend in all; null removes the cap. */
+  setProjectCap: (project: string, cap_usd: number | null) => call<ProjectSpending>("PUT", `${P(project)}/cap`, { cap_usd }),
   nodeTypes: () => call<NodeType[]>("GET", "/api/node-types"),
   videoModels: () => call<VideoModel[]>("GET", "/api/models?kind=video"),
   imageModels: () => call<ImageModel[]>("GET", "/api/models?kind=image"),
@@ -417,3 +435,22 @@ export const money = (usd: number) => (usd < 0.1 ? `$${usd.toFixed(3).replace(/0
 export const secs = (s: number) => `${s.toFixed(s < 10 ? 1 : 0)}s`;
 /** 0:07.4 */
 export const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+
+// ------------------------------------------------------------ autopilot, spending cap, workflows, run times
+
+export type AutopilotStage = "plan" | "stills" | "clips";
+/** Your go-ahead for your agent to approve some stages itself. The final cut always comes to you. */
+export interface Autopilot {
+  approve: AutopilotStage[];
+  /** Your words, when your agent turned it on from the chat. */
+  user_said?: string;
+  set_at: string;
+  set_in: "editor" | "chat";
+}
+export interface ProjectSpending { cap_usd: number | null; spent_usd: number; in_flight_usd: number; remaining_usd: number | null }
+/** A fill-in field for a saved workflow: this exact text becomes fillable. */
+export interface WorkflowFieldSpec { label: string; text: string; multiline?: boolean }
+
+/** "usually ~4 min", "usually ~20 s". */
+export const usually = (seconds: number) =>
+  `usually ~${seconds < 50 ? `${Math.max(5, Math.round(seconds / 5) * 5)} s` : `${Math.max(1, Math.round(seconds / 60))} min`}`;

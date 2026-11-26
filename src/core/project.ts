@@ -151,6 +151,8 @@ export const ProjectSchema = z.object({
   timeline: TimelineSchema,
   /** The plan and the user's verdicts on it (see storyboard.ts). */
   storyboard: StoryboardSchema.optional(),
+  /** Most this project may spend in all (USD, from the spending ledger); runs that would go over it are refused. */
+  cap_usd: z.number().min(0).optional(),
   /** Editor-only state; the engine ignores it. Nodes without a position get auto-laid-out. */
   ui: z.object({
     positions: z.record(z.string(), PositionSchema).optional(),

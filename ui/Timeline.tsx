@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, clock, secs, stripUrl, thumbUrl, waveUrl, type Clip, type Overlay, type Sound, type TextItem, type TimelinePatch } from "./api";
+import { api, clock, secs, stripUrl, thumbUrl, usually, waveUrl, type Clip, type Overlay, type Sound, type TextItem, type TimelinePatch } from "./api";
 import {
   DEFAULT_MUSIC_MODEL, addNode, hasSound, liveLayout, newItemId, nodePicture, outputKind, overlayTiming, playhead, round2, soundLabel,
   usePlayheadTime, usePlaying, useStudio, type StudioCtx,
@@ -342,7 +342,7 @@ export function Timeline() {
                     <span className="clip-label">{o.title ?? o.node ?? "Empty"} <span className="num">{secs(tm.len)}</span></span>
                     {state === "pending" && <span className="clip-note">Not made yet</span>}
                     {state === "stale" && <span className="clip-note stale" title="Something it is made from changed. It still plays its earlier version until you generate it again.">Out of date</span>}
-                    {state === "pending making" && <span className="clip-note"><span className="pulse" aria-hidden="true" />Generating…</span>}
+                    {state === "pending making" && <span className="clip-note" title={node?.typical_seconds ? `Generating: this ${usually(node.typical_seconds)}` : undefined}><span className="pulse" aria-hidden="true" />Generating…</span>}
                     {l?.kind === "video" && <span className="trim start" onPointerDown={(e) => dragOverlay(e, o, "in")} />}
                     <span className="trim end" onPointerDown={(e) => dragOverlay(e, o, "out")} />
                   </div>
@@ -403,7 +403,7 @@ export function Timeline() {
                     {out?.kind === "video" && !out.audio ? <span className="clip-note right">silent</span> : null}
                     {state === "pending" && <span className="clip-note">Not made yet</span>}
                     {state === "stale" && <span className="clip-note stale" title="Something it is made from changed. It still plays its earlier version until you generate it again.">Out of date</span>}
-                    {state === "pending making" && <span className="clip-note"><span className="pulse" aria-hidden="true" />Generating…</span>}
+                    {state === "pending making" && <span className="clip-note" title={node?.typical_seconds ? `Generating: this ${usually(node.typical_seconds)}` : undefined}><span className="pulse" aria-hidden="true" />Generating…</span>}
                     {state === "empty" && <span className="clip-note">Empty clip</span>}
                     {l?.kind === "video" && <span className="trim start" onPointerDown={(e) => trimClip(e, i, "in")} />}
                     <span className="trim end" onPointerDown={(e) => trimClip(e, i, "out")} />

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { kindFromPath } from "./ffmpeg.ts";
 import { FormatSchema, GraphNodeSchema, PositionSchema, ProjectSchema, TimelineSchema, type Project } from "./project.ts";
 import { StoryboardSchema } from "./storyboard.ts";
+import { makeFields, type FieldSpec } from "./workflow-fields.ts";
 
 /**
  * A workflow is a saved project you can start from: its nodes, timeline and layout, plus the
@@ -94,22 +95,31 @@ export function instantiate(
   return ProjectSchema.parse({ name, ...(title ? { title } : {}), ...body });
 }
 
-/** Saves a project as a workflow: every one of its media files becomes a slot (keeping the file as the default). */
+/**
+ * Saves a project as a workflow: every one of its media files becomes a slot (keeping the file as
+ * the default), and each field's text becomes {{field}} wherever it appears (see workflow-fields.ts).
+ * An existing workflow is never overwritten: the id gets a number instead.
+ */
 export async function saveWorkflow(
-  root: string, project: Project, meta: { id: string; title: string; description: string; cost?: string },
-): Promise<Workflow> {
+  root: string, project: Project,
+  { fields: specs = [], ...meta }: { id: string; title: string; description: string; cost?: string; fields?: FieldSpec[] },
+): Promise<Workflow & { places: Record<string, number> }> {
   const body = structuredClone({ format: project.format, graph: project.graph, timeline: project.timeline, storyboard: project.storyboard, ui: project.ui });
   if (body.storyboard) {
     delete body.storyboard.reviews;
+    delete body.storyboard.autopilot;
     for (const s of body.storyboard.shots) delete s.reviews;
   }
+  const { fields, places } = makeFields(body, specs);
   const inputs = Object.entries(body.graph.nodes).filter(([, n]) => n.type === "media.load").map(([id, n]) => {
     const path = typeof n.params?.path === "string" ? n.params.path : "";
     const kind = path ? kindFromPath(path) : (n.params?.expects as "image" | "video" | "audio" | undefined) ?? "image";
     return { id, label: typeof n.params?.label === "string" ? n.params.label : id.replace(/[_-]+/g, " "), kind, node: id };
   });
-  const w = WorkflowSchema.parse({ ...meta, inputs, fields: [], project: body });
   await mkdir(dir(root), { recursive: true });
-  await Bun.write(join(dir(root), `${w.id}.json`), JSON.stringify({ ...meta, inputs, fields: [], project: body }, null, 2) + "\n");
-  return w;
+  let id = meta.id;
+  for (let i = 2; await Bun.file(join(dir(root), `${id}.json`)).exists(); i++) id = `${meta.id}-${i}`;
+  const w = WorkflowSchema.parse({ ...meta, id, inputs, fields, project: body });
+  await Bun.write(join(dir(root), `${w.id}.json`), JSON.stringify({ ...meta, id, inputs, fields, project: body }, null, 2) + "\n");
+  return { ...w, places };
 }

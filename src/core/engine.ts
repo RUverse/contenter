@@ -1,6 +1,7 @@
 import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { z } from "zod";
+import { recordDuration } from "./durations.ts";
 import { recordSpend } from "./ledger.ts";
 import type { Graph, GraphNode, Media, NodeContext, NodeDef } from "./types.ts";
 
@@ -209,6 +210,15 @@ export class Engine {
     await rm(this.errorPath(project, id), { force: true });
   }
 
+  /** Keeps a renamed node's last result (and its last error) under its new id. */
+  async moveLast(project: string, from: string, to: string): Promise<void> {
+    for (const path of [(id: string) => this.lastPath(project, id), (id: string) => this.errorPath(project, id)]) {
+      if (!(await Bun.file(path(from)).exists())) continue;
+      await mkdir(dirname(path(to)), { recursive: true });
+      await rename(path(from), path(to));
+    }
+  }
+
   private metaPath(key: string) {
     return join(this.cacheDir, `${key}.json`);
   }
@@ -322,6 +332,12 @@ export class Engine {
             const expanded = canonical(params) !== canonical(node.params ?? {}) ? { expanded: params } : {};
             await this.writeLast(opts.project, id, { key, params: node.params ?? {}, inputs: node.inputs ?? {}, media: stored, ...expanded }).catch(() => {});
             log(`[${id}] done in ${((performance.now() - started) / 1000).toFixed(1)}s`);
+            if (def.paid) {
+              // how long this model takes, for honest waits next time
+              const model = typeof node.params?.model === "string" ? node.params.model : undefined;
+              recordDuration(this.root, { project: opts.project, node: id, type: node.type, ...(model ? { model } : {}), seconds })
+                .catch((e) => log(`[${id}] could not record how long it took: ${e}`));
+            }
             return stored;
           } finally {
             await Promise.all(tmpFiles.map((f) => rm(f, { force: true })));

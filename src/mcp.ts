@@ -36,16 +36,17 @@ Work in stages through the project's storyboard, and let the user approve each s
 Look (free, any time after motion): to match a period or filmic look, end each clip's chain with media.adjust (warmth, tint, a LUT from list_assets) and then media.film (film grain, glow, VHS…), and point the clip at the last one.
 6. Edit: set_timeline (trims, speed, transitions, texts, audio, music), render_reel, preview target "reel", then wait_for_review for the final verdict.
 get_storyboard always says the stage and what is next. Every verdict is tied to exactly what the user saw: when you change a planned shot, a node or the cut, that item waits for the user again.
+Autopilot: only when the user explicitly tells you, in their own words, to go ahead without checking each step (e.g. "go ahead, generate whatever is needed, cap $50"), record it with set_autopilot: the stages they handed over, the total cap, and their words verbatim. Never turn it on because it seems convenient. While it is on, get_storyboard's next lines tell you which items you approve yourself (review with on_autopilot: true, after checking each result with preview); the editor shows those as approved on autopilot, apart from the user's own verdicts. The final cut always goes to the user.
 A still ad uses kind "still": each shot is one finished image (media.fit to the size, media.text for the headline or price); it is done when all images are approved. Files land in output/<project>/.
 If the user only wants a quick edit to an existing project (retime a clip, change a prompt), just do it; the storyboard is for making new pieces.
 
-Running: estimate, then run_nodes with max_cost_usd >= the estimate. Video takes ~20s-5min; if status is "running", call get_run. Check every result with preview before building on it: change the prompt, bump "take" for another try, or trim it on the timeline.
+Running: estimate, then run_nodes with max_cost_usd >= the estimate. How long it takes: estimate gives expected_seconds, from how long the same models took on this machine (video is often 2-5 min, an image well under a minute); tell the user, and while status is "running", call get_run with wait_seconds until then. Check every result with preview before building on it: change the prompt, bump "take" for another try (duplicate_node to keep both), or trim it on the timeline.
 Read the warnings that estimate and run_nodes return (and the notes on models in list_models): they say what a model will probably refuse, e.g. Seedance and realistic faces. When a node fails, get_run and get_project explain it under failures (a plain title, the provider's words and the fixes that fit); apply_fix applies one. A refused request costs nothing, but retrying the same request is usually refused again.
 
 Cost rules:
 - Only generate nodes cost money. Finished nodes are cached; re-running them is free, so never recreate a node just to reuse its output.
 - Tell the user the estimate before spending more than about $0.50, and prefer cheap models. list_models has current prices and what each model supports.
-- A daily budget is enforced by the server. If it blocks a run, ask the user; do not try to work around it.`;
+- A daily budget is enforced by the server, and a project can have its own spending cap (get_storyboard → spending). If either blocks a run, ask the user; do not try to work around them.`;
 
 const server = new McpServer({ name: "contenter", version: "0.5.0" }, { instructions: INSTRUCTIONS });
 
@@ -265,6 +266,26 @@ server.registerTool("remove_node", {
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 }, handler(async (a) => studio.removeNode(a.project, a.id)));
 
+server.registerTool("duplicate_node", {
+  title: "Duplicate node",
+  description: "Copy a node, keeping its inputs (it is fed by the same nodes), e.g. to try another prompt or model next to the first take. params are merged over the copy's settings (null removes one). Nothing is connected to the copy and nothing runs; point a clip or shot at it when it wins.",
+  inputSchema: {
+    project,
+    id: z.string().describe("the node to copy"),
+    new_id: z.string().optional().describe("id for the copy (default: the id with _2, _3, …)"),
+    params: z.record(z.string(), z.unknown()).optional().describe("settings that differ from the original, e.g. {prompt: \"...\"}"),
+    scene: z.string().nullable().optional().describe("clip whose canvas the copy goes on (default: the original's; null = shared)"),
+  },
+  annotations: edit,
+}, handler(async (a) => studio.duplicateNode(a.project, a.id, { newId: a.new_id, params: a.params, scene: a.scene })));
+
+server.registerTool("rename_node", {
+  title: "Rename node",
+  description: "Give a node a new id. Every reference follows: other nodes' inputs, timeline clips, overlays, sounds and music, the storyboard's still and clip links, canvas positions, and its last result. Its generated output stays (nothing reruns, verdicts stay).",
+  inputSchema: { project, id: z.string(), new_id: z.string().describe("letters, digits, _ and -, starting with a letter") },
+  annotations: edit,
+}, handler(async (a) => studio.renameNode(a.project, a.id, a.new_id)));
+
 // ------------------------------------------------------------ storyboard
 
 const shotFields = {
@@ -279,7 +300,7 @@ const shotFields = {
 
 server.registerTool("get_storyboard", {
   title: "Get storyboard",
-  description: "The plan and where it stands: stage (plan, stills, motion, edit, done), each item's state (todo, waiting for the user, approved, changes + the user's note) and what to do next.",
+  description: "The plan and where it stands: stage (plan, stills, motion, edit, done), each item's state (todo, waiting for the user, approved, changes + the user's note; by: editor, agent or autopilot) and what to do next. autopilot: the stages the user lets you approve yourself (null = none). spending: what the project has spent and its cap (cap_usd null = no cap).",
   inputSchema: { project },
   annotations: readOnly,
 }, handler(async (a) => (await studio.getStoryboard(a.project)) ?? "no storyboard yet; write one with set_storyboard"));
@@ -312,15 +333,44 @@ server.registerTool("set_storyboard", {
 
 server.registerTool("review", {
   title: "Record the user's verdict",
-  description: "Record what the user told you in chat about the plan, a shot's still or clip, or the final cut. Only pass on the user's own words; never approve anything yourself. (In the editor the user records verdicts directly.)",
+  description: "Record what the user told you in chat about the plan, a shot's still or clip, or the final cut. Only pass on the user's own words; never approve anything yourself, unless autopilot is on for that stage (get_storyboard → autopilot): then, after checking the result with preview, approve it with on_autopilot: true and it is recorded as approved on autopilot. The final cut is never approved on autopilot. (In the editor the user records verdicts directly.)",
   inputSchema: {
     project,
     target: z.string().describe('"plan", "final", or "<shot id>.still" / "<shot id>.clip"'),
     verdict: z.enum(["approved", "changes", "clear"]),
-    note: z.string().optional().describe("what the user wants changed (required for changes)"),
+    note: z.string().optional().describe("what the user wants changed (required for changes); on autopilot, why it passes"),
+    on_autopilot: z.boolean().optional().describe("true: you approve it yourself under the user's autopilot go-ahead, not passing on their words"),
   },
   annotations: edit,
-}, handler(async (a) => studio.review(a.project, a.target as never, a.verdict, a.note, "agent")));
+}, handler(async (a) => studio.review(a.project, a.target as never, a.verdict, a.note, a.on_autopilot ? "autopilot" : "agent")));
+
+server.registerTool("set_autopilot", {
+  title: "Set autopilot and spending cap",
+  description: "Only when the user explicitly asked for it in their own words. Records their go-ahead for you to approve some stages yourself (approve: plan, stills, clips; the final cut always goes to the user) and the most the project may spend in all (cap_usd; runs that would go over it are refused). user_said is their instruction, quoted word for word; the editor shows it next to the switch. approve: [] turns autopilot off (do that whenever the user wants to check things again); with approve: [] and a cap_usd it only sets the cap. Turning it on needs a cap. Free.",
+  inputSchema: {
+    project,
+    approve: z.array(z.enum(["plan", "stills", "clips"])).describe("stages you may approve yourself; [] = autopilot off"),
+    cap_usd: z.number().min(0).optional().describe("the most this project may spend in all, in USD, as the user said (counts what it has spent so far); omit to keep the current cap"),
+    user_said: z.string().describe("the user's instruction, word for word, e.g. \"go ahead, generate whatever is needed (cap $50)\""),
+  },
+  annotations: edit,
+}, handler(async (a) => studio.setAutopilot(a.project, { approve: a.approve, cap_usd: a.cap_usd, user_said: a.user_said, set_in: "chat" })));
+
+server.registerTool("save_workflow", {
+  title: "Save as workflow",
+  description: "Save the project as a reusable workflow (workflows/<id>.json; list_workflows, create_project_from_workflow) with its nodes, timeline, storyboard and layout. Each field turns an exact piece of the project's text into a fill-in field: every place it appears in prompts, scripts, the storyboard, on-screen texts and clip titles becomes {{field}}, and the text becomes the field's default (e.g. each vignette's description, a product name). Its media files become slots to fill. Verdicts and autopilot are not saved, and an existing workflow is never overwritten. Free.",
+  inputSchema: {
+    project,
+    title: z.string().describe("workflow name, e.g. \"Three uncanny vignettes\""),
+    description: z.string().describe("what it makes, in a sentence or two, for the person picking it"),
+    fields: z.array(z.object({
+      label: z.string().describe("what the person fills in, e.g. \"Vignette 1\""),
+      text: z.string().describe("the exact text from the project that becomes this field (copied from get_project / get_storyboard)"),
+      multiline: z.boolean().optional().describe("a text box rather than one line (default: when the text has line breaks)"),
+    }).strict()).optional(),
+  },
+  annotations: edit,
+}, handler(async (a) => studio.saveAsWorkflow(a.project, { title: a.title, description: a.description, fields: a.fields })));
 
 server.registerTool("wait_for_review", {
   title: "Wait for the user's review",
@@ -355,14 +405,14 @@ server.registerTool("set_timeline", {
 
 server.registerTool("estimate", {
   title: "Estimate cost",
-  description: "What would run and the estimated cost, without spending anything. Default targets: the timeline's clips. warnings: what the models will probably refuse (never blocks; fix it first or tell the user).",
+  description: "What would run, the estimated cost and how long it usually takes (expected_seconds, from earlier runs of the same models here), without spending anything. Also today's budget and the project's spending against its cap. Default targets: the timeline's clips. warnings: what the models will probably refuse (never blocks; fix it first or tell the user).",
   inputSchema: { project, nodes: z.array(z.string()).optional() },
   annotations: { ...readOnly, openWorldHint: true },
 }, handler(async (a) => studio.estimate(a.project, a.nodes)));
 
 server.registerTool("run_nodes", {
   title: "Run nodes",
-  description: "Generate the given nodes (and anything upstream that isn't cached). Refused if the estimate exceeds max_cost_usd or the daily budget.",
+  description: "Generate the given nodes (and anything upstream that isn't cached). Refused if the estimate exceeds max_cost_usd, the daily budget or the project's spending cap. Returns after wait_seconds even if still running; the hint says how long it usually takes.",
   inputSchema: {
     project,
     nodes: z.array(z.string()).min(1),

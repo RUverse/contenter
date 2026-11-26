@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, money, thumbUrl, type Estimate, type Kind, type ProjectNode } from "./api";
+import { api, money, thumbUrl, usually, type Estimate, type Kind, type ProjectNode } from "./api";
 import { SaveToLibrary, usePromptTarget } from "./libraryForms";
 import { TEXT_FIELD, coerceForModel, modelOptions, useStudio } from "./studio";
 import { FailureNote, ModelNotes, SpendWarnings } from "./Failure";
@@ -95,7 +95,13 @@ export function RunButton({ node, small }: { node: ProjectNode; small?: boolean 
   if (!def || node.type === "media.load") return null;
   const size = small ? "btn small" : "btn";
 
-  if (node.status === "running") return <span className="run-state running"><span className="pulse" aria-hidden="true" />Generating…</span>;
+  if (node.status === "running") {
+    return (
+      <span className="run-state running"><span className="pulse" aria-hidden="true" />Generating…
+        {node.typical_seconds ? <span className="muted"> {usually(node.typical_seconds)}</span> : null}
+      </span>
+    );
+  }
   if (node.status === "ready") return null;
 
   const check = async () => {
