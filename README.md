@@ -8,7 +8,7 @@ A small studio for making AI videos, reels and ads on your own machine, paying o
 - **Workflows** are saved projects to start from: nodes, timeline and all. Two are included: a UGC product ad from one product photo, and a painterly animation of a man sharing his umbrella in New York.
 - Your **AI agent** can drive all of it over MCP (Claude Code, Claude Desktop, …) while you watch in the editor, and you can change anything by hand afterwards.
 
-Everything is a file in this folder: projects in `projects/`, your media in `assets/`, results in `output/`.
+Everything is a file in this folder: projects in `projects/`, your media in `assets/`, results in `output/`. Color looks (LUTs) for *Adjust colors* come from `luts/` (a few built in; `bun luts/make-luts.ts` remakes them) and from any `.cube` file you add, which goes to `assets/luts/`.
 
 ## Setup
 
@@ -67,7 +67,8 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 | Voiceover | `audio.speech` 💲 | text → audio | a voice you pick reads your text |
 | Music | `audio.music` 💲 | text → audio | a background track |
 | Crop & resize | `media.fit` | image or video → same | vertical, square, wide, or any size |
-| Adjust colors | `media.adjust` | image or video → same | brightness, contrast, color strength, looks |
+| Adjust colors | `media.adjust` | image or video → same | brightness, contrast, color strength, warmth and tint, a color look from a LUT file with a strength, tone curves |
+| Film & VHS look | `media.film` | image or video → same | 35mm, 16mm, Super 8 or VHS as a starting point; grain, softness, glow, vignette, flicker, gate weave, low resolution, color bleed, scanlines; black bars |
 | Add text | `media.text` | image or video + text → same | a headline burned into the picture |
 | Grab frame | `video.frame` | video → image | the last frame of a clip, to start the next clip from it |
 

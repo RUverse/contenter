@@ -1,6 +1,9 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { exec, filter, kindFromPath, probe } from "../core/ffmpeg.ts";
+import {
+  FILM_BARS, FILM_CONTROL_INFO, FILM_PRESET_IDS, adjustFilter, filmFilter, isLutPath, resolveFilm,
+} from "../core/looks.ts";
 import type { NodeDef } from "../core/types.ts";
 
 // ------------------------------------------------------------------ media.load
@@ -12,6 +15,19 @@ const LoadParams = z.object({
 }).strict();
 
 const hashes = new Map<string, Promise<string>>();
+
+/** Content hash of a file, computed once per version of it (projects are re-read often, and videos are large). */
+async function fileHash(path: string): Promise<string> {
+  const f = Bun.file(resolve(path));
+  if (!(await f.exists())) throw new Error(`file not found: ${path}`);
+  const stamp = `${resolve(path)}|${f.size}|${f.lastModified}`;
+  let hash = hashes.get(stamp);
+  if (!hash) {
+    hash = f.arrayBuffer().then((b) => new Bun.CryptoHasher("sha256").update(b).digest("hex"));
+    hashes.set(stamp, hash);
+  }
+  return hash;
+}
 
 export const load: NodeDef<z.infer<typeof LoadParams>> = {
   type: "media.load",
@@ -28,16 +44,7 @@ export const load: NodeDef<z.infer<typeof LoadParams>> = {
   cache: false,
   async identity({ path, label }) {
     if (!path) throw new Error(`${label ?? "This media slot"} is empty: choose a file for it first.`);
-    const f = Bun.file(resolve(path));
-    if (!(await f.exists())) throw new Error(`file not found: ${path}`);
-    // hash once per version of the file: projects are re-read often, and videos are large
-    const stamp = `${resolve(path)}|${f.size}|${f.lastModified}`;
-    let hash = hashes.get(stamp);
-    if (!hash) {
-      hash = f.arrayBuffer().then((b) => new Bun.CryptoHasher("sha256").update(b).digest("hex"));
-      hashes.set(stamp, hash);
-    }
-    return hash;
+    return fileHash(path);
   },
   run: async ({ path }) => probe(resolve(path)),
 };
@@ -123,29 +130,84 @@ const AdjustParams = z.object({
   contrast: z.number().min(0).max(3).optional().describe("0..3, default 1"),
   saturation: z.number().min(0).max(3).optional().describe("0..3, default 1 (0 = black and white)"),
   gamma: z.number().min(0.1).max(10).optional().describe("0.1..10, default 1"),
-  curves: z.enum(curvePresets).optional().describe("optional tone-curve preset applied after the adjustments"),
+  warmth: z.number().min(-1).max(1).optional().describe("white balance: -1 (cooler, bluer) .. 1 (warmer, more orange), default 0"),
+  tint: z.number().min(-1).max(1).optional().describe("-1 (magenta) .. 1 (green), default 0; small values (±0.2) go a long way"),
+  lut: z.string().optional()
+    .describe("a color look file (.cube or .3dl LUT), relative to the project root: luts/<name>.cube (built in) or one of yours in assets/. list_assets lists them (kind \"lut\")"),
+  lut_strength: z.number().min(0).max(1).optional().describe("how much of the LUT to apply, 0..1 (default 1)"),
+  curves: z.enum(curvePresets).optional().describe("optional tone-curve preset applied last"),
 }).strict();
 
 export const adjust: NodeDef<z.infer<typeof AdjustParams>> = {
   type: "media.adjust",
   title: "Adjust colors",
   group: "tools",
-  hint: "Brightness, contrast, saturation and looks.",
-  description: "Brightness, contrast, saturation, gamma and tone-curve presets for an image or video. Free and local.",
+  hint: "Brightness, contrast, warmth and tint, and color looks (LUTs).",
+  description:
+    "Color grading for an image or video: brightness, contrast, saturation, gamma, warmth and tint (white balance), " +
+    "a color look from a LUT file (.cube, with a strength), and tone-curve presets. Applied in that order. Free and local.",
   category: "filter",
   version: 1,
   io: { takes: [["image", "video"]], gives: "same" },
   output: (_p, inputs) => inputs.media ?? null,
   inputs: { media: { kind: ["image", "video"], label: "Image or video" } },
   params: AdjustParams,
+  // the LUT file's contents are part of the result: editing the file makes the node out of date
+  async identity({ lut }) {
+    if (!lut) return "";
+    if (!isLutPath(lut)) throw new Error(`${lut} is not a LUT: use a .cube or .3dl file`);
+    return `lut:${await fileHash(lut)}`;
+  },
   async run(p, { media }, ctx) {
     const src = media!;
-    const steps = [
-      `eq=brightness=${p.brightness ?? 0}:contrast=${p.contrast ?? 1}:saturation=${p.saturation ?? 1}:gamma=${p.gamma ?? 1}`,
-    ];
-    if (p.curves) steps.push(`curves=preset=${p.curves}`);
+    const vf = adjustFilter({ ...p, lutFile: p.lut ? resolve(p.lut) : undefined, lutStrength: p.lut_strength });
     const out = ctx.tmpPath(src.kind === "image" ? "png" : "mp4");
-    await filter(src, steps.join(","), out);
+    await filter(src, vf, out);
+    return probe(out);
+  },
+};
+
+// ------------------------------------------------------------------ media.film
+
+const control = (k: keyof typeof FILM_CONTROL_INFO) =>
+  z.number().min(0).max(1).optional().describe(`${FILM_CONTROL_INFO[k].hint}; 0..1, default from the preset`);
+
+const FilmParams = z.object({
+  preset: z.enum(FILM_PRESET_IDS).optional()
+    .describe('starting point: "35mm" (default, subtle), "16mm", "super8" (heavy), "vhs" (tape), or "none" to set each control yourself'),
+  grain: control("grain"),
+  softness: control("softness"),
+  glow: control("glow"),
+  vignette: control("vignette"),
+  flicker: control("flicker"),
+  weave: control("weave"),
+  lofi: control("lofi"),
+  color_bleed: control("color_bleed"),
+  scanlines: control("scanlines"),
+  bars: z.enum(FILM_BARS).optional().describe("black bars for a wider (1.85:1, 2.39:1) or narrower (4:3) frame; default none"),
+}).strict();
+
+export const film: NodeDef<z.infer<typeof FilmParams>> = {
+  type: "media.film",
+  title: "Film & VHS look",
+  group: "tools",
+  hint: "Film grain, softness, glow, flicker and gate weave, or a VHS tape look.",
+  description:
+    "Image or video → the same with an analog look: film grain, softness, glow around highlights (halation), vignette, " +
+    "flicker and gate weave, or a VHS tape look (low resolution, color bleed, scanlines, tape noise). Start from a preset " +
+    "(35mm, 16mm, super8, vhs) and override any control 0..1; optional black bars. Put it after Adjust colors, as the last " +
+    "step before the timeline; it takes the digital sharpness off AI video. Flicker and weave apply to videos only. Free and local.",
+  category: "filter",
+  version: 1,
+  io: { takes: [["image", "video"]], gives: "same" },
+  output: (_p, inputs) => inputs.media ?? null,
+  inputs: { media: { kind: ["image", "video"], label: "Image or video" } },
+  params: FilmParams,
+  async run(p, { media }, ctx) {
+    const src = media!;
+    const vf = filmFilter(resolveFilm(p), p.bars ?? "none", { width: src.width, height: src.height, video: src.kind === "video" });
+    const out = ctx.tmpPath(src.kind === "image" ? "png" : "mp4");
+    await filter(src, vf, out);
     return probe(out);
   },
 };

@@ -229,6 +229,14 @@ const server = Bun.serve({
         return Promise.all(files.map(async (f) => studio.saveAsset(f.name, await f.arrayBuffer())));
       }),
     },
+    "/api/luts": {
+      GET: api(() => studio.listLuts()),
+      POST: api(async (req) => {
+        const file = (await req.formData()).get("file");
+        if (!(file instanceof File)) throw new Error("no file uploaded");
+        return studio.saveLut(file.name, await file.arrayBuffer());
+      }),
+    },
     "/api/events": (req) => {
       let ctrl!: ReadableStreamDefaultController<Uint8Array>;
       let ping: Timer | undefined;

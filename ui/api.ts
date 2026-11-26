@@ -320,7 +320,16 @@ export const api = {
     for (const f of files) form.append("file", f);
     return call<Asset[]>("POST", "/api/assets", form);
   },
+  luts: () => call<Lut[]>("GET", "/api/luts"),
+  uploadLut: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return call<{ path: string }>("POST", "/api/luts", form);
+  },
 };
+
+/** A color look file for Adjust colors: built in (luts/) or the user's own (assets/). */
+export interface Lut { path: string; name: string; builtIn: boolean }
 
 export const mediaUrl = (path: string, version?: string | number) =>
   `/media?p=${encodeURIComponent(path)}${version ? `&v=${version}` : ""}`;

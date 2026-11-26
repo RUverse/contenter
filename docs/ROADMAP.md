@@ -5,7 +5,7 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 ## Done
 
 - Engine with content-addressed caching, resumable video jobs, spending ledger and a daily budget
-- Nodes: your media, text/image → image, text/image → video, talking photo, voiceover, music, crop & resize, adjust colors, add text, grab frame
+- Nodes: your media, text/image → image, text/image → video, talking photo, voiceover, music, crop & resize, adjust colors (with warmth, tint and LUTs), film & VHS look, add text, grab frame
 - Timeline: clips with trim, speed, volume, transitions and camera moves on stills; an overlay lane for cutaways over a talking clip; text; a sound track; music that ducks under speech; split, reorder, undo and redo
 - A canvas per clip, with shared nodes for things several clips use
 - Live preview of the timeline; full-quality export
@@ -70,7 +70,8 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 - Keyframes for position, scale and opacity; text animation presets
 - Speed ramps, reverse, freeze frame
 - Beat detection to cut on the music
-- Colour grade and film grain for the whole piece
+- Colour grade and film grain for the whole piece (per clip works today: Adjust colors and Film & VHS look; this is one look applied at export)
+- Make a LUT from a reference: match a node's colors to a frame of the video you are copying
 
 **Still ads**
 - One design exported in several sizes

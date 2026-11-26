@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { FILM_BARS, FILM_CONTROLS, FILM_CONTROL_INFO, FILM_PRESETS, resolveFilm, type FilmControl, type FilmPreset } from "../src/core/looks";
 import {
-  MOTIONS, TRANSITIONS, api, mediaUrl, money, secs, type Clip, type JsonSchema, type Overlay, type ProjectNode, type Sound, type TextItem,
+  MOTIONS, TRANSITIONS, api, mediaUrl, money, secs, type Clip, type JsonSchema, type Lut, type Overlay, type ProjectNode, type Sound, type TextItem,
 } from "./api";
 import { ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft } from "./nodeform";
 import { Signature } from "./Sig";
@@ -96,12 +97,49 @@ const LABELS: Record<string, string> = {
   anchor: "Keep which part", background: "Background color", brightness: "Brightness", contrast: "Contrast",
   saturation: "Color strength", gamma: "Midtones", curves: "Look", at: "Which frame", time: "At second",
   fit_frames: "Crop the start image to the clip's shape", width: "Width", height: "Height", seed: "Seed", take: "Version",
+  warmth: "Warmth", tint: "Tint", lut_strength: "LUT strength", preset: "Style", bars: "Black bars",
+  ...Object.fromEntries(FILM_CONTROLS.map((k) => [k, FILM_CONTROL_INFO[k].label])),
 };
 const VALUE_LABELS: Record<string, Record<string, string>> = {
   mode: { cover: "Fill the frame (crops)", contain: "Fit inside (adds bars)" },
   at: { last: "The last frame", first: "The first frame", time: "A moment I pick" },
   duration: {},
+  preset: Object.fromEntries(Object.entries(FILM_PRESETS).map(([id, p]) => [id, p.title])),
+  bars: { none: "None", "1.85:1": "1.85:1 (wide film)", "2.39:1": "2.39:1 (scope)", "4:3": "4:3 (old TV, bars at the sides)" },
 };
+const signed = (v: number) => (v > 0 ? `+${v.toFixed(2)}` : v.toFixed(2));
+const pct = (v: number) => `${Math.round(v * 100)}%`;
+
+/** Pick a color look file (LUT): the built-in ones and yours, or upload a .cube. */
+function LutField({ value, onChange }: { value: unknown; onChange(v: string | null): void }) {
+  const s = useStudio();
+  const [luts, setLuts] = useState<Lut[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    let alive = true;
+    api.luts().then((l) => alive && setLuts(l)).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const upload = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (fileRef.current) fileRef.current.value = "";
+    if (!file) return;
+    const saved = await s.act(() => api.uploadLut(file));
+    if (!saved) return;
+    setLuts(await api.luts().catch(() => luts));
+    onChange(saved.path);
+  };
+  return (
+    <>
+      <SelectField wide label="Look file (LUT)" value={value} none="No LUT" options={luts.map((l) => l.path)}
+        labels={Object.fromEntries(luts.map((l) => [l.path, l.builtIn ? l.name : `${l.name} (yours)`]))} onChange={onChange} />
+      <div className="field wide">
+        <button type="button" className="btn ghost small" onClick={() => fileRef.current?.click()}>Upload a .cube LUT</button>
+        <input ref={fileRef} type="file" hidden accept=".cube,.3dl" onChange={(e) => void upload(e.target.files)} />
+      </div>
+    </>
+  );
+}
 const label = (key: string) => LABELS[key] ?? (key.charAt(0).toUpperCase() + key.slice(1)).replace(/_/g, " ");
 
 // ------------------------------------------------------------ node
@@ -127,11 +165,36 @@ function NodeInspector({ node }: { node: ProjectNode }) {
   if (node.type === "video.generate" && vm && !vm.audio) hidden.add("generate_audio");
   if (node.type === "image.generate" && im && !im.seed) hidden.add("seed");
   if (node.type === "video.frame" && draft.at !== "time") hidden.add("time");
+  if (node.type === "media.adjust" && !draft.lut) hidden.add("lut_strength");
 
   const field = (key: string, schema: JsonSchema) => {
     const value = draft[key];
     const opts = capabilityOptions(s, node, draft, key);
     const numeric = schema.type === "number" || schema.type === "integer";
+    if (node.type === "media.adjust") {
+      if (key === "lut") return <LutField key={key} value={value} onChange={(v) => set({ lut: v, ...(v ? {} : { lut_strength: null }) })} />;
+      if (key === "warmth" || key === "tint") {
+        const v = Number(value ?? 0);
+        return <Slider key={key} label={label(key)} show={signed(v)} value={v} min={-1} max={1} step={0.05} onCommit={(x) => set({ [key]: x === 0 ? null : x })} />;
+      }
+      if (key === "lut_strength") {
+        const v = Number(value ?? 1);
+        return <Slider key={key} label={label(key)} show={pct(v)} value={v} min={0} max={1} step={0.05} onCommit={(x) => set({ [key]: x === 1 ? null : x })} />;
+      }
+    }
+    if (node.type === "media.film") {
+      if (key === "preset") {
+        // a new style starts from its own values: drop the tweaks made to the old one
+        return <SelectField key={key} label={label(key)} value={value ?? "35mm"} none={false} options={schema.enum ?? []} labels={VALUE_LABELS.preset}
+          onChange={(v) => set({ preset: v, ...Object.fromEntries(FILM_CONTROLS.map((k) => [k, null])) })} />;
+      }
+      if ((FILM_CONTROLS as readonly string[]).includes(key)) {
+        const v = resolveFilm(draft as { preset?: FilmPreset })[key as FilmControl];
+        const own = draft[key] !== undefined && draft[key] !== null;
+        return <Slider key={key} label={label(key)} show={`${pct(v)}${own ? "" : " (style)"}`} value={v} min={0} max={1} step={0.05} onCommit={(x) => set({ [key]: x })} />;
+      }
+      if (key === "bars") return <SelectField key={key} label={label(key)} value={value ?? "none"} none={false} options={[...FILM_BARS]} labels={VALUE_LABELS.bars} onChange={(v) => set({ bars: v === "none" ? null : v })} />;
+    }
     if (opts) {
       const labels = key === "duration" ? Object.fromEntries(opts.map((o) => [String(o), `${o} seconds`])) : undefined;
       return <SelectField key={key} label={label(key)} value={value} options={opts} labels={labels} onChange={(v) => set({ [key]: v === null ? null : numeric ? Number(v) : v })} />;

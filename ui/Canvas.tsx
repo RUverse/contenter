@@ -5,6 +5,7 @@ import {
 } from "@xyflow/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, money, secs, thumbUrl, type Kind, type NodeType, type ProjectNode } from "./api";
+import { FILM_PRESETS, type FilmPreset } from "../src/core/looks";
 import { DND_ASSET, DND_NODE } from "./Library";
 import { KindIcon } from "./Sig";
 import { MediaSlot, ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft, type NodeDraft } from "./nodeform";
@@ -425,7 +426,8 @@ const STATUS_LABEL: Record<ProjectNode["status"], string> = {
   source: "Your file", empty: "Needs a file", ready: "Ready", running: "Generating", "not run": "Not made yet",
 };
 
-const optionLabel = (key: string, v: string | number) => (key === "duration" ? `${v}s` : String(v));
+const optionLabel = (key: string, v: string | number) =>
+  key === "duration" ? `${v}s` : key === "preset" ? FILM_PRESETS[v as FilmPreset]?.title ?? String(v) : String(v);
 
 /** One compact setting on the card (aspect ratio, length, voice…), limited to what the model supports. */
 function Chip({ node, form, name, title }: { node: ProjectNode; form: NodeDraft; name: string; title: string }) {
@@ -452,6 +454,7 @@ const CHIPS: Record<string, [string, string][]> = {
   "audio.speech": [["voice", "Voice"]],
   "video.frame": [["at", "Which frame"]],
   "media.fit": [["mode", "Fill or fit"]],
+  "media.film": [["preset", "Style"]],
 };
 
 function StudioNode({ data, selected }: NodeProps<SNode>) {

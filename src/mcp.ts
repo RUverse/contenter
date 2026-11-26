@@ -30,12 +30,13 @@ Work in stages through the project's storyboard, and let the user approve each s
 3. Stills (cents each): one image per shot, on that clip's canvas. list_assets has the user's product and character photos. Link each node to its shot (set_storyboard shot_updates: {id, still: node}), run it, preview it, and wait_for_review. On "changes", read the note, change the node (prompt, settings, or bump take) and run again; the item goes back to the user automatically.
 4. Motion (most of the cost): video.generate with each approved still as firstFrame, or video.avatar when a person must say exact words. Link it as the shot's clip and set it as the timeline clip's node. Give the estimate first. A clip's run is refused while its still isn't approved.
 5. Sound: audio.speech for voiceover (timeline audio), audio.music or an audio asset for music.
+Look (free, any time after motion): to match a period or filmic look, end each clip's chain with media.adjust (warmth, tint, a LUT from list_assets) and then media.film (film grain, glow, VHS…), and point the clip at the last one.
 6. Edit: set_timeline (trims, speed, transitions, texts, audio, music), render_reel, preview target "reel", then wait_for_review for the final verdict.
 get_storyboard always says the stage and what is next. Every verdict is tied to exactly what the user saw: when you change a planned shot, a node or the cut, that item waits for the user again.
 A still ad uses kind "still": each shot is one finished image (media.fit to the size, media.text for the headline or price); it is done when all images are approved. Files land in output/<project>/.
 If the user only wants a quick edit to an existing project (retime a clip, change a prompt), just do it; the storyboard is for making new pieces.
 
-Running: estimate, then run_nodes with max_cost_usd >= the estimate. Video takes ~20s-2min; if status is "running", call get_run. Check every result with preview before building on it: change the prompt, bump "take" for another try, or trim it on the timeline.
+Running: estimate, then run_nodes with max_cost_usd >= the estimate. Video takes ~20s-5min; if status is "running", call get_run. Check every result with preview before building on it: change the prompt, bump "take" for another try, or trim it on the timeline.
 
 Cost rules:
 - Only generate nodes cost money. Finished nodes are cached; re-running them is free, so never recreate a node just to reuse its output.
@@ -93,13 +94,18 @@ server.registerTool("list_models", {
 
 server.registerTool("list_assets", {
   title: "List assets",
-  description: "Media files in assets/ (images, videos, audio for music) with size and duration.",
+  description:
+    "Media files in assets/ (images, videos, audio for music) with size and duration, and color look files " +
+    "(kind \"lut\", .cube) for media.adjust's lut param: the built-in ones in luts/ and the user's own.",
   annotations: readOnly,
-}, handler(async () => studio.listAssets()));
+}, handler(async () => [
+  ...(await studio.listAssets()),
+  ...(await studio.listLuts()).map((l) => ({ path: l.path, kind: "lut", name: l.name, ...(l.builtIn ? { built_in: true } : {}) })),
+]));
 
 server.registerTool("import_asset", {
   title: "Import asset",
-  description: "Copy a local file (image, video or audio) into assets/ so nodes and the timeline can use it.",
+  description: "Copy a local file (image, video or audio, or a .cube/.3dl LUT) into assets/ so nodes and the timeline can use it.",
   inputSchema: {
     source_path: z.string().describe("absolute path of the file to copy"),
     name: z.string().optional().describe("file name in assets/ (default: the source file name)"),

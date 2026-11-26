@@ -16,7 +16,8 @@ const ITEMS: { group: Group; title: string; type: string; hint: string; price?: 
   { group: "sound", title: "Voiceover", type: "audio.speech", gives: "audio", wire: false, hint: "A voice reads your text.", price: "under 1¢ a sentence" },
   { group: "sound", title: "Music", type: "audio.music", gives: "audio", wire: false, hint: "A background track from a description.", price: "about 4¢" },
   { group: "tools", title: "Crop & resize", type: "media.fit", gives: "image", wire: true, hint: "Make it vertical, square or wide." },
-  { group: "tools", title: "Adjust colors", type: "media.adjust", gives: "image", wire: true, hint: "Brightness, contrast and looks." },
+  { group: "tools", title: "Adjust colors", type: "media.adjust", gives: "image", wire: true, hint: "Brightness, warmth, tint and color looks (LUTs)." },
+  { group: "tools", title: "Film & VHS look", type: "media.film", gives: "image", wire: true, hint: "Film grain, glow, flicker, or an old VHS tape." },
   { group: "tools", title: "Add text", type: "media.text", gives: "image", wire: true, hint: "A headline burned into the picture." },
   { group: "tools", title: "Grab frame", type: "video.frame", gives: "image", wire: true, hint: "A still from a video, to start the next clip where this one ends." },
 ];

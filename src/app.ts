@@ -15,6 +15,7 @@ import { instantiate, listWorkflows, loadWorkflow, saveWorkflow } from "./core/w
 import {
   ShotSchema, StoryboardSchema, planKey, viewStoryboard, type NodeFacts, type Review, type Storyboard, type StoryboardView,
 } from "./core/storyboard.ts";
+import { checkLut, isLutPath } from "./core/looks.ts";
 import { fontExists } from "./core/text.ts";
 import type { DataKind, GraphNode, Media, MediaKind } from "./core/types.ts";
 import { registry } from "./nodes/index.ts";
@@ -363,9 +364,37 @@ export class Studio {
     return rows.filter(Boolean);
   }
 
+  /** Color look files (LUTs) for Adjust colors: the built-in ones in luts/, then yours anywhere in assets/. */
+  async listLuts(): Promise<{ path: string; name: string; builtIn: boolean }[]> {
+    const scan = async (dir: string, recursive: boolean) =>
+      (await readdir(join(this.root, dir), { recursive }).catch(() => [] as string[]))
+        .filter((f) => isLutPath(f) && !basename(f).startsWith("."))
+        .sort()
+        .map((f) => ({ path: `${dir}/${f}`, name: basename(f).replace(/\.[^.]+$/, "").replace(/[-_]+/g, " "), builtIn: dir === "luts" }));
+    return [...(await scan("luts", false)), ...(await scan("assets", true))];
+  }
+
+  /** Save an uploaded LUT into assets/luts/, picking a free name. */
+  async saveLut(fileName: string, bytes: ArrayBuffer) {
+    const clean = basename(fileName).replace(/[^\w.\- ]+/g, "_").trim();
+    if (!isLutPath(clean)) throw new Error("A LUT is a .cube or .3dl file.");
+    checkLut(clean, new TextDecoder().decode(bytes));
+    const dir = join(this.root, "assets", "luts");
+    await mkdir(dir, { recursive: true });
+    const ext = extname(clean), stem = clean.slice(0, -ext.length);
+    let name = clean;
+    for (let i = 2; await Bun.file(join(dir, name)).exists(); i++) name = `${stem}-${i}${ext}`;
+    await Bun.write(join(dir, name), bytes);
+    return { path: `assets/luts/${name}`, kind: "lut" as const };
+  }
+
   async importAsset(source: string, name?: string) {
     const src = resolve(source);
     if (!(await Bun.file(src).exists())) throw new Error(`file not found: ${source}`);
+    if (isLutPath(name ?? src)) {
+      const { path } = await this.saveLut(basename(name ?? src), await Bun.file(src).arrayBuffer());
+      return { path, kind: "lut" };
+    }
     const fileName = basename(name ?? src);
     if (!extname(fileName)) throw new Error("name needs a file extension");
     const dest = join(this.root, "assets", fileName);
@@ -377,6 +406,7 @@ export class Studio {
 
   /** Save uploaded bytes into assets/, picking a free name. */
   async saveAsset(fileName: string, bytes: ArrayBuffer) {
+    if (isLutPath(fileName)) throw new Error("That's a color look (LUT): add it in Adjust colors, under Look file.");
     const clean = basename(fileName).replace(/[^\w.\- ]+/g, "_").trim() || "upload";
     const ext = extname(clean);
     if (!ext) throw new Error("file needs an extension");
