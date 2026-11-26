@@ -1,0 +1,9 @@
+{
+  "kind": "style",
+  "title": "VHS home video",
+  "text": "home video from the 1990s, shot on a consumer VHS camcorder: handheld and a little shaky, autofocus hunting, soft smeary detail, washed-out colors with bleeding reds, highlights blown out by the on-camera light, ordinary living rooms and backyards",
+  "look": {
+    "adjust": { "saturation": 1.1, "warmth": 0.1 },
+    "film": { "preset": "vhs" }
+  }
+}

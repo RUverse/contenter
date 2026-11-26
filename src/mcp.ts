@@ -9,6 +9,7 @@ import { z } from "zod";
 import { Studio } from "./app.ts";
 import { ROOT, setupEnv } from "./core/env.ts";
 import { AudioClipSchema, ClipSchema, MusicSchema, OverlaySchema, TextSchema } from "./core/project.ts";
+import { LIBRARY_KINDS, StyleSchema } from "./core/library.ts";
 
 console.log = console.error;
 await setupEnv();
@@ -23,6 +24,7 @@ How a project is put together
 - Nodes say what they take and give, e.g. image + text → video. list_node_types has every node, its inputs and params; get_project shows each node as wired now. An output only connects to an input of the same kind.
 - The usual chain for one clip: image.generate (the still) → video.generate with that still as firstFrame. Keep a character or product consistent by connecting the same reference image to every image.generate (ref1). video.frame grabs the last frame of a clip to start the next one from it.
 - Workflows are saved projects to start from (list_workflows, create_project_from_workflow): e.g. a UGC product ad from one product photo.
+- Library (list_library): the user's reusable styles, prompt snippets and characters. Instead of pasting the same words into several prompts, write {{style:<id>}}, {{prompt:<id>}} or {{character:<id>}} in any prompt or text param: it is filled in with the entry's text when the node runs, so editing the entry updates every node that uses it (they go out of date together). use_character adds a character's pictures as shared reference nodes; apply_look puts a style's color and film look after a clip.
 
 Work in stages through the project's storyboard, and let the user approve each stage before you pay for the next. They approve or ask for changes per item in the editor; they can also tell you in chat.
 1. Plan (free): set_storyboard with a brief, the script and the shots: per shot what is seen, what is said, text on screen and seconds. Short shots (2-4 s) hide model flaws; put the hook in the first 2 s. Then ask the user to look and wait_for_review. Paid runs are refused until the plan is approved.
@@ -112,6 +114,68 @@ server.registerTool("import_asset", {
   },
   annotations: edit,
 }, handler(async (a) => studio.importAsset(a.source_path, a.name)));
+
+// ------------------------------------------------------------ library
+
+const libraryKind = z.enum(LIBRARY_KINDS).describe("style (words for a look, plus an optional color/film look), prompt (a reusable snippet) or character (a description plus reference pictures)");
+const libraryId = z.string().describe("the entry's id, as in its token {{kind:id}}");
+
+server.registerTool("list_library", {
+  title: "List library",
+  description: "The user's library of reusable styles, prompt snippets and characters (built-in starters and their own): each with its token to put in prompts, its text, and for styles the recommended models, notes and look; for characters their pictures (paths usable in media.load).",
+  inputSchema: {
+    kind: libraryKind.optional(),
+    search: z.string().optional().describe("words to look for in the title, id, text or notes"),
+  },
+  annotations: readOnly,
+}, handler(async (a) => studio.library.list({ kind: a.kind, search: a.search })));
+
+server.registerTool("get_library_item", {
+  title: "Get library item",
+  description: "One library entry in full: its token, text, notes, recommended models, look (styles) or pictures and voice (characters).",
+  inputSchema: { kind: libraryKind, id: libraryId },
+  annotations: readOnly,
+}, handler(async (a) => studio.library.get(a.kind, a.id)));
+
+server.registerTool("save_library_item", {
+  title: "Save to library",
+  description: "Save a style, prompt snippet or character to the user's library so it can be reused in this and later projects. A character's pictures are copied in: from files (images) or from what a node made (from_node). Saving over an existing id needs overwrite (a built-in entry is then replaced by the user's own version; given fields replace, pictures are added). Returns the entry with its token.",
+  inputSchema: {
+    kind: libraryKind,
+    title: z.string().describe("a short name, e.g. \"Noir night\" or \"Mara\""),
+    text: z.string().optional().describe("what the token is replaced with: a style paragraph, a snippet, or a character's description (required except for characters, which default to their name)"),
+    id: z.string().optional().describe("lowercase letters, digits and -; default: made from the title"),
+    notes: z.string().optional().describe("tips for whoever uses it next, e.g. which models refuse it"),
+    models: StyleSchema.shape.models.describe("styles: the image and video model ids it works well with"),
+    look: StyleSchema.shape.look.describe("styles: params for media.adjust and media.film that apply_look puts after a clip"),
+    voice: z.string().optional().describe("characters: a voice name for audio.speech or video.avatar"),
+    images: z.array(z.string()).optional().describe("characters: picture files to copy in (assets/..., output/..., or absolute paths)"),
+    from_node: z.object({ project: z.string(), node: z.string() }).optional().describe("characters: copy the picture this node made or loads"),
+    overwrite: z.boolean().optional().describe("replace the entry with this id if there is one"),
+  },
+  annotations: edit,
+}, handler(async (a) => studio.library.save(a)));
+
+server.registerTool("delete_library_item", {
+  title: "Delete library item",
+  description: "Delete one of the user's own library entries (moved to .cache/trash/library). Built-in entries can't be deleted; deleting the user's version of one brings the built-in back. Lists the projects that still use it.",
+  inputSchema: { kind: libraryKind, id: libraryId },
+  annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+}, handler(async (a) => studio.library.remove(a.kind, a.id)));
+
+server.registerTool("use_character", {
+  title: "Use a character",
+  description: "Put a library character in a project: one shared media.load node (no scene) per picture, labelled with the character's name (pictures already in the project are reused). Returns the node ids and the token. Connect the nodes to ref1.. of image.generate or video.generate and put the token in their prompts.",
+  inputSchema: { project, id: libraryId },
+  annotations: edit,
+}, handler(async (a) => studio.library.useCharacter(a.project, a.id)));
+
+server.registerTool("apply_look", {
+  title: "Apply a style's look",
+  description: "Add a library style's look after what a clip or overlay shows, on its canvas: media.adjust then media.film (whichever the style has), and point the clip at the last one. Free and local; check it with preview.",
+  inputSchema: { project, clip: z.string().describe("clip or overlay id on the timeline"), id: libraryId.describe("the style's id") },
+  annotations: edit,
+}, handler(async (a) => studio.library.applyLook(a.project, a.clip, a.id)));
 
 // ------------------------------------------------------------ projects & graph
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, money, thumbUrl, type Estimate, type Kind, type ProjectNode } from "./api";
+import { SaveToLibrary, usePromptTarget } from "./libraryForms";
 import { TEXT_FIELD, coerceForModel, modelOptions, useStudio } from "./studio";
 
 /** Unsaved edits per node, so Generate can wait for them: what runs is always what is on screen. */
@@ -9,10 +10,11 @@ export async function saveEdits(nodeId: string): Promise<void> {
 }
 
 /** What changed since a node's last result was made, in plain words. */
-export const STALE_WHY: Record<"settings" | "inputs" | "upstream", string> = {
+export const STALE_WHY: Record<"settings" | "inputs" | "upstream" | "library", string> = {
   settings: "You changed its settings after this was made.",
   inputs: "You changed what is connected to it after this was made.",
   upstream: "Something that feeds it changed after this was made.",
+  library: "A library entry its words use changed after this was made.",
 };
 
 /**
@@ -166,6 +168,8 @@ export function PromptBox({ node, form, rows = 4, labelled }: { node: ProjectNod
   const field = TEXT_FIELD[node.type];
   const [busy, setBusy] = useState(false);
   const [before, setBefore] = useState<string | null>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const onFocus = usePromptTarget(node, form, field?.key, textRef);
   if (!field) return null;
   const value = String(form.draft[field.key] ?? "");
 
@@ -183,22 +187,21 @@ export function PromptBox({ node, form, rows = 4, labelled }: { node: ProjectNod
     <div className="prompt-box">
       {labelled && <label className="field-label" htmlFor={`text-${node.id}`}>{field.label}</label>}
       <textarea
-        id={labelled ? `text-${node.id}` : undefined}
+        id={labelled ? `text-${node.id}` : undefined} ref={textRef} onFocus={onFocus}
         className="nodrag nowheel nopan" readOnly={form.locked}
         rows={rows} value={value} placeholder={field.placeholder} aria-label={field.label}
         onChange={(e) => { setBefore(null); form.set({ [field.key]: e.target.value }, 700); }}
         onBlur={() => void form.flush()}
       />
-      {field.improve && (
-        <div className="prompt-tools">
-          {before !== null
+      <div className="prompt-tools">
+        <SaveToLibrary form={form} fieldKey={field.key} textarea={textRef} />
+        {field.improve && (before !== null
             ? <button type="button" className="link-btn nodrag" onClick={() => { form.set({ [field.key]: before }); setBefore(null); }}>Put mine back</button>
             : <button type="button" className="link-btn nodrag" disabled={busy || !value.trim()} onClick={() => void improve()}
                 title="A text model rewrites your idea into a fuller prompt. Costs well under a cent.">
                 {busy ? "Improving…" : "Improve prompt"}
-              </button>}
-        </div>
-      )}
+              </button>)}
+      </div>
     </div>
   );
 }

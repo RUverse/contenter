@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { api, thumbUrl, type Asset, type Group, type Kind } from "./api";
+import { LibraryTab } from "./LibraryTab";
 import { KindIcon } from "./Sig";
 import { addNode, useStudio } from "./studio";
 
@@ -26,7 +27,7 @@ const GROUPS: { id: Group; label: string }[] = [
 ];
 
 export function Library({ open, onToggle }: { open: boolean; onToggle(): void }) {
-  const [tab, setTab] = useState<"nodes" | "media">("nodes");
+  const [tab, setTab] = useState<"nodes" | "media" | "library">("nodes");
   if (!open) {
     return (
       <nav className="library closed" aria-label="Library">
@@ -39,9 +40,10 @@ export function Library({ open, onToggle }: { open: boolean; onToggle(): void })
       <div className="tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === "nodes"} className={tab === "nodes" ? "tab active" : "tab"} onClick={() => setTab("nodes")}>Add</button>
         <button type="button" role="tab" aria-selected={tab === "media"} className={tab === "media" ? "tab active" : "tab"} onClick={() => setTab("media")}>Your media</button>
+        <button type="button" role="tab" aria-selected={tab === "library"} className={tab === "library" ? "tab active" : "tab"} onClick={() => setTab("library")}>Library</button>
         <button type="button" className="icon-btn tabs-end" onClick={onToggle} aria-label="Hide the library" title="Hide">‹</button>
       </div>
-      <div className="library-body">{tab === "nodes" ? <Nodes /> : <Assets />}</div>
+      <div className="library-body">{tab === "nodes" ? <Nodes /> : tab === "media" ? <Assets /> : <LibraryTab />}</div>
     </nav>
   );
 }

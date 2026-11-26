@@ -11,3 +11,7 @@ projects/
 assets/
 config.json
 .mcp.json
+
+# the library: the built-in starters are shared, your own styles, snippets and characters stay here
+library/*
+!library/builtin/

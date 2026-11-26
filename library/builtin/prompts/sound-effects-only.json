@@ -1,0 +1,6 @@
+{
+  "kind": "prompt",
+  "title": "Sound effects only",
+  "text": "Sound effects only, no music, no dialogue:",
+  "notes": "Put it before the list of sounds in a video prompt. Models that make sound tend to add music otherwise."
+}
