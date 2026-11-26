@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "content-creator": {
+    "contenter": {
       "command": "bun",
       "args": ["src/mcp.ts"]
     }

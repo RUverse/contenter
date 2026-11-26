@@ -33,13 +33,31 @@ function apiKey(): string {
   return key;
 }
 
-/** Authenticated request; the caller reads the body (JSON, raw audio bytes or an event stream). */
-async function request(path: string, init: RequestInit = {}): Promise<Response> {
+const stalled = (e: unknown) => e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+
+/**
+ * Authenticated request; the caller reads the body (JSON, raw audio bytes or an event stream).
+ * Every call has a deadline, so one stalled connection can't hang a run. Reads are retried;
+ * a request that may have started paid work is not (it could be billed twice).
+ */
+async function request(path: string, init: RequestInit = {}, timeoutMs = 300_000): Promise<Response> {
+  const read = (init.method ?? "GET") === "GET";
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`${BASE}${path}`, {
-      ...init,
-      headers: { Authorization: `Bearer ${apiKey()}`, "Content-Type": "application/json", ...init.headers },
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}${path}`, {
+        ...init,
+        headers: { Authorization: `Bearer ${apiKey()}`, "Content-Type": "application/json", ...init.headers },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      if (read && attempt < 4) {
+        await Bun.sleep(1000 * 2 ** attempt);
+        continue;
+      }
+      if (stalled(e)) throw new Error(`OpenRouter did not answer within ${Math.round(timeoutMs / 1000)}s. Nothing was changed; try again.`);
+      throw e;
+    }
     // 429 and gateway hiccups are retried; everything else surfaces the API's own message
     if ((res.status === 429 || res.status >= 502) && attempt < 4) {
       await Bun.sleep(1000 * 2 ** attempt);
@@ -55,8 +73,8 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   }
 }
 
-async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  return (await (await request(path, init)).json()) as T;
+async function api<T>(path: string, init: RequestInit = {}, timeoutMs?: number): Promise<T> {
+  return (await (await request(path, init, timeoutMs)).json()) as T;
 }
 
 let modelsMemo: Promise<VideoModel[]> | undefined;
@@ -67,7 +85,7 @@ export function videoModels(cacheRoot = ".cache"): Promise<VideoModel[]> {
     const file = join(cacheRoot, "meta", "video-models.json");
     const f = Bun.file(file);
     if ((await f.exists()) && Date.now() - f.lastModified < MODELS_TTL_MS) return (await f.json()) as VideoModel[];
-    const res = await fetch(`${BASE}/videos/models`);
+    const res = await fetch(`${BASE}/videos/models`, { signal: AbortSignal.timeout(30_000) });
     if (!res.ok) throw new Error(`Could not list video models: HTTP ${res.status}`);
     const body = (await res.json()) as { data: VideoModel[] };
     await mkdir(dirname(file), { recursive: true });
@@ -133,15 +151,25 @@ export async function submitVideo(body: Record<string, unknown>): Promise<VideoJ
 }
 
 export async function getVideoJob(id: string): Promise<VideoJob> {
-  return api<VideoJob>(`/videos/${encodeURIComponent(id)}`);
+  return api<VideoJob>(`/videos/${encodeURIComponent(id)}`, {}, 30_000);
 }
 
 export async function downloadVideo(id: string, dest: string, index = 0): Promise<void> {
-  const res = await fetch(`${BASE}/videos/${encodeURIComponent(id)}/content?index=${index}`, {
-    headers: { Authorization: `Bearer ${apiKey()}` },
-  });
-  if (!res.ok) throw new Error(`Download failed: HTTP ${res.status} ${await res.text()}`);
-  await Bun.write(dest, res);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(`${BASE}/videos/${encodeURIComponent(id)}/content?index=${index}`, {
+        headers: { Authorization: `Bearer ${apiKey()}` },
+        signal: AbortSignal.timeout(300_000),
+      });
+      if (!res.ok) throw new Error(`Download failed: HTTP ${res.status} ${await res.text()}`);
+      await Bun.write(dest, await res.arrayBuffer());
+      return;
+    } catch (e) {
+      // the finished video stays at the provider, so fetching it again is free
+      if (attempt >= 3) throw stalled(e) ? new Error("The finished video could not be downloaded in time. Run the node again to fetch it; it is not billed twice.") : e;
+      await Bun.sleep(1500 * 2 ** attempt);
+    }
+  }
 }
 
 // ---------------------------------------------------------------- images
@@ -166,7 +194,7 @@ interface ImageEndpoint {
 async function cachedPublicJson<T>(url: string, file: string): Promise<T> {
   const f = Bun.file(file);
   if ((await f.exists()) && Date.now() - f.lastModified < MODELS_TTL_MS) return (await f.json()) as T;
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`GET ${url}: HTTP ${res.status}`);
   const body = (await res.json()) as T;
   await mkdir(dirname(file), { recursive: true });
@@ -303,4 +331,16 @@ export async function fileToDataUrl(path: string): Promise<string> {
   const f = Bun.file(path);
   const b64 = Buffer.from(await f.arrayBuffer()).toString("base64");
   return `data:${f.type || "image/png"};base64,${b64}`;
+}
+
+// ---------------------------------------------------------------- text
+
+/** One chat completion (used to polish prompts). Returns the reply and what it cost. */
+export async function chat(body: Record<string, unknown>): Promise<{ text: string; cost: number }> {
+  const res = await api<{ choices?: { message?: { content?: string } }[]; usage?: { cost?: number } }>(
+    "/chat/completions", { method: "POST", body: JSON.stringify({ ...body, usage: { include: true } }) },
+  );
+  const text = res.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error("the model returned nothing");
+  return { text, cost: res.usage?.cost ?? 0 };
 }

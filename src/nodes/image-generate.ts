@@ -34,7 +34,10 @@ function checkEnum(m: Awaited<ReturnType<typeof imageModel>>, key: string, value
 /** Text (+ optional reference images) → image through OpenRouter's image API. */
 export const imageGenerate: NodeDef<P> = {
   type: "image.generate",
-  title: "Generate image",
+  title: "Text → Image",
+  titleFor: (inputs) => (Object.keys(inputs).length ? "Image → Image" : "Text → Image"),
+  group: "image",
+  hint: "A new picture from your description. Connect a photo to keep a person or product the same, or to edit it.",
   description:
     "Text → image, or text + reference images → image (connect up to 4 images to ref1..ref4). Use it to put a " +
     "character into a new scene or pose for a first frame, keeping their identity from the reference. Paid.",
@@ -44,7 +47,10 @@ export const imageGenerate: NodeDef<P> = {
   io: { takes: ["text", "image"], gives: ["image"] },
   textParams: ["prompt"],
   output: () => "image",
-  inputs: Object.fromEntries(REFS.map((r) => [r, { kind: "image" as const, optional: true, description: "reference image" }])),
+  inputs: Object.fromEntries(REFS.map((r, i) => [r, {
+    kind: "image" as const, optional: true, more: i > 0, label: i ? `Reference ${i + 1}` : "Reference image",
+    description: "reference image: a character, product or style to keep",
+  }])),
   params: Params,
 
   async validate(p, _inputs, running) {
@@ -79,7 +85,7 @@ export const imageGenerate: NodeDef<P> = {
     const first = res.data?.[0];
     let bytes: Uint8Array;
     if (first?.b64_json) bytes = Buffer.from(first.b64_json, "base64");
-    else if (first?.url) bytes = new Uint8Array(await (await fetch(first.url)).arrayBuffer());
+    else if (first?.url) bytes = new Uint8Array(await (await fetch(first.url, { signal: AbortSignal.timeout(120_000) })).arrayBuffer());
     else throw new Error("image API returned no image");
 
     const out = ctx.tmpPath(sniffExt(bytes));

@@ -11,6 +11,7 @@ export function ConfirmSpend(props: {
   onRun(): void;
   disabled?: boolean;
   className?: string;
+  title?: string;
 }) {
   const [confirming, setConfirming] = useState(false);
   useEffect(() => {
@@ -41,6 +42,7 @@ export function ConfirmSpend(props: {
       type="button"
       className={props.className ?? "btn"}
       disabled={props.disabled}
+      title={props.title}
       onClick={() => (paid ? setConfirming(true) : props.onRun())}
     >
       {props.label}

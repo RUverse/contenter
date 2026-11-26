@@ -112,31 +112,61 @@ const server = Bun.serve({
   routes: {
     "/": index,
 
+    "/api/home": {
+      GET: api(async () => ({ projects: await studio.projectsOverview(), workflows: await studio.workflows(), budget: await studio.budget() })),
+    },
     "/api/projects": {
       GET: api(() => studio.listProjects()),
       POST: api(async (req) => {
-        const b = (await req.json()) as { name: string; format?: Record<string, number> };
-        return studio.createProject(b.name, b.format ?? {});
+        const b = (await req.json()) as {
+          title: string; format?: Record<string, number>; workflow?: string; inputs?: Record<string, string>; fields?: Record<string, string>;
+        };
+        const p = await studio.createProjectTitled(b.title, b);
+        return { name: p.name, title: p.title ?? p.name };
       }),
     },
-    "/api/projects/:name": { GET: api((req) => studio.getProject(req.params.name)) },
+    "/api/projects/:name": {
+      GET: api((req) => studio.getProject(req.params.name)),
+      PATCH: api(async (req) => studio.renameProject(req.params.name, ((await req.json()) as { title: string }).title)),
+      DELETE: api((req) => studio.deleteProject(req.params.name)),
+    },
+    "/api/projects/:name/duplicate": {
+      POST: api(async (req) => studio.duplicateProject(req.params.name, ((await req.json().catch(() => ({}))) as { title?: string }).title)),
+    },
+    "/api/projects/:name/workflow": {
+      POST: api(async (req) => studio.saveAsWorkflow(req.params.name, (await req.json()) as { title: string; description?: string })),
+    },
+    "/api/projects/:name/undo": { POST: api((req) => studio.undo(req.params.name)) },
+    "/api/projects/:name/redo": { POST: api((req) => studio.redo(req.params.name)) },
+    "/api/projects/:name/draft": { POST: api((req) => studio.draft(req.params.name)) },
     "/api/projects/:name/nodes": {
       POST: api(async (req) => {
         const b = (await req.json()) as {
-          id: string; type: string; params?: Record<string, unknown>; inputs?: Record<string, string>; position?: { x: number; y: number };
+          id: string; type: string; params?: Record<string, unknown>; inputs?: Record<string, string>;
+          position?: { x: number; y: number }; scene?: string;
         };
-        return studio.addNode(req.params.name, b.id, b.type, b.params, b.inputs, b.position);
+        return studio.addNode(req.params.name, b.id, b.type, b.params, b.inputs, { position: b.position, scene: b.scene, attach: true });
       }),
     },
     "/api/projects/:name/nodes/:id": {
       PATCH: api(async (req) => {
         const b = (await req.json()) as { params?: Record<string, unknown>; inputs?: Record<string, string | null>; replaceParams?: boolean };
-        return studio.updateNode(req.params.name, req.params.id, b);
+        return studio.updateNode(req.params.name, req.params.id, { ...b, follow: true });
       }),
       DELETE: api((req) => studio.removeNode(req.params.name, req.params.id, { cascade: true })),
     },
+    "/api/projects/:name/nodes/:id/restore": { POST: api((req) => studio.restorePrevious(req.params.name, req.params.id)) },
+    "/api/projects/:name/nodes/:id/improve": {
+      POST: api(async (req) => studio.improvePrompt(req.params.name, req.params.id, ((await req.json()) as { text: string }).text)),
+    },
+    "/api/projects/:name/timeline/:id": {
+      DELETE: api((req) => studio.removeTimelineItem(req.params.name, req.params.id)),
+    },
     "/api/projects/:name/positions": {
-      PUT: api(async (req) => studio.setPositions(req.params.name, (await req.json()) as Record<string, { x: number; y: number }>)),
+      PUT: api(async (req) => {
+        const b = (await req.json()) as { positions: Record<string, { x: number; y: number }>; scene?: string };
+        return studio.setPositions(req.params.name, b.positions, b.scene);
+      }),
     },
     "/api/projects/:name/timeline": {
       PUT: api(async (req) => studio.setTimeline(req.params.name, (await req.json()) as never)),
@@ -219,7 +249,7 @@ const server = Bun.serve({
       if (!(await Bun.file(abs).exists())) return new Response("not found", { status: 404 });
       const w = Math.min(640, Math.max(32, Number(url.searchParams.get("w") ?? 240)));
       try {
-        return serveFile(req, await thumbnail(join(ROOT, ".cache"), abs, w), false);
+        return serveFile(req, await thumbnail(join(ROOT, ".cache"), abs, w, url.searchParams.has("wave")), false);
       } catch {
         return new Response("no thumbnail", { status: 404 });
       }
@@ -240,4 +270,4 @@ const server = Bun.serve({
   },
 });
 
-console.log(`Content creator running at ${server.url}`);
+console.log(`Contenter is running at ${server.url}`);

@@ -1,6 +1,8 @@
 import type { DataKind, Sig } from "./api";
 
-const PLURAL: Record<DataKind, string> = { image: "images", video: "videos", audio: "audio clips", text: "texts" };
+const PLURAL: Record<DataKind, string> = { image: "images", video: "videos", audio: "sounds", text: "texts" };
+/** The words people use: the Sound lane, a video "with sound". */
+const NAME: Record<DataKind, string> = { image: "image", video: "video", audio: "sound", text: "text" };
 
 /** 12px glyph per data kind, drawn with the current text color. */
 export function KindIcon({ kind }: { kind: DataKind }) {
@@ -23,12 +25,12 @@ function Chip({ item, count }: { item: DataKind | DataKind[]; count: number }) {
     return (
       <span className="sig-chip" title="One of these">
         {item.map((k, i) => (
-          <span key={k} className="sig-alt">{i > 0 && <span className="sig-op">or</span>}<KindIcon kind={k} />{k}</span>
+          <span key={k} className="sig-alt">{i > 0 && <span className="sig-op">or</span>}<KindIcon kind={k} />{NAME[k]}</span>
         ))}
       </span>
     );
   }
-  return <span className={`sig-chip kind-${item}`}><KindIcon kind={item} />{count > 1 ? `${count} ${PLURAL[item]}` : item}</span>;
+  return <span className={`sig-chip kind-${item}`}><KindIcon kind={item} />{count > 1 ? `${count} ${PLURAL[item]}` : NAME[item]}</span>;
 }
 
 function side(list: Sig) {
@@ -44,7 +46,7 @@ function side(list: Sig) {
   ));
 }
 
-const words = (list: Sig) => list.map((x) => (Array.isArray(x) ? x.join(" or ") : x)).join(" plus ");
+const words = (list: Sig) => list.map((x) => (Array.isArray(x) ? x.map((k) => NAME[k]).join(" or ") : NAME[x])).join(" plus ");
 
 /** "image + text → video + audio": what a node takes and what it gives. */
 export function Signature({ takes, gives }: { takes: Sig; gives: Sig | "same" }) {

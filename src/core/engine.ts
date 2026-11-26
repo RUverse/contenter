@@ -1,5 +1,5 @@
 import { mkdir, rename, rm } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { z } from "zod";
 import { recordSpend } from "./ledger.ts";
 import type { Graph, Media, NodeContext, NodeDef } from "./types.ts";
@@ -34,6 +34,14 @@ export interface NodeStatus {
   /** Currently executing in this process. */
   running?: boolean;
   media?: Media;
+}
+
+/** The last thing a node made, kept so it can still be shown (and gone back to) after its settings change. */
+export interface LastResult {
+  key: string;
+  params: Record<string, unknown>;
+  inputs: Record<string, string>;
+  media: Media;
 }
 
 export interface RunOptions {
@@ -117,6 +125,28 @@ export class Engine {
       return p;
     };
     return keyOf;
+  }
+
+  private lastPath(project: string, id: string) {
+    return join(this.root, ".cache", "last", project, `${id}.json`);
+  }
+
+  /** What `id` made most recently, whatever its settings are now. null when it never ran or the file is gone. */
+  async readLast(project: string, id: string): Promise<LastResult | null> {
+    const f = Bun.file(this.lastPath(project, id));
+    if (!(await f.exists())) return null;
+    try {
+      const last = (await f.json()) as LastResult;
+      return (await Bun.file(last.media.path).exists()) ? last : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async writeLast(project: string, id: string, last: LastResult): Promise<void> {
+    const path = this.lastPath(project, id);
+    await mkdir(dirname(path), { recursive: true });
+    await Bun.write(path, JSON.stringify(last));
   }
 
   private metaPath(key: string) {
@@ -221,6 +251,7 @@ export class Engine {
             const metaTmp = `${this.metaPath(key)}.${process.pid}.tmp`;
             await Bun.write(metaTmp, JSON.stringify(stored));
             await rename(metaTmp, this.metaPath(key));
+            await this.writeLast(opts.project, id, { key, params: node.params ?? {}, inputs: node.inputs ?? {}, media: stored }).catch(() => {});
             log(`[${id}] done in ${((performance.now() - started) / 1000).toFixed(1)}s`);
             return stored;
           } finally {

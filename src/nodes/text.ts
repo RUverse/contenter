@@ -13,6 +13,8 @@ const Params = TextSchema.omit({ start: true, end: true, fade: true })
 export const text: NodeDef<z.infer<typeof Params>> = {
   type: "media.text",
   title: "Add text",
+  group: "tools",
+  hint: "A headline or caption burned into an image or clip.",
   description:
     "Image or video + text → the same with the text burned in: a headline on a still ad, a price tag, a caption " +
     "that stays for a whole clip. Chain several for several lines of different styles. For text that appears and " +
@@ -22,7 +24,7 @@ export const text: NodeDef<z.infer<typeof Params>> = {
   io: { takes: [["image", "video"], "text"], gives: "same" },
   textParams: ["text"],
   output: (_p, inputs) => inputs.media ?? null,
-  inputs: { media: { kind: ["image", "video"] } },
+  inputs: { media: { kind: ["image", "video"], label: "Image or video" } },
   params: Params,
 
   validate(p, _inputs, running) {

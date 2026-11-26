@@ -1,29 +1,43 @@
 import { resolve } from "node:path";
 import { z } from "zod";
-import { filter, kindFromPath, probe } from "../core/ffmpeg.ts";
+import { exec, filter, kindFromPath, probe } from "../core/ffmpeg.ts";
 import type { NodeDef } from "../core/types.ts";
 
 // ------------------------------------------------------------------ media.load
 
 const LoadParams = z.object({
-  path: z.string().describe("image, video or audio file, relative to the project root (usually assets/<file>)"),
+  path: z.string().describe("image, video or audio file, relative to the project root (usually assets/<file>). Empty = a slot the user fills in the editor"),
+  expects: z.enum(["image", "video", "audio"]).optional().describe("what an empty slot is waiting for"),
+  label: z.string().max(60).optional().describe('what the slot is for, e.g. "Product photo"'),
 }).strict();
+
+const hashes = new Map<string, Promise<string>>();
 
 export const load: NodeDef<z.infer<typeof LoadParams>> = {
   type: "media.load",
-  title: "Load media",
+  title: "Your media",
+  group: "media",
+  hint: "A photo, video or sound of your own.",
   description: "Loads an image, video or audio file from disk (see list_assets). Starting point for most graphs.",
   category: "source",
   version: 1,
   io: { takes: [], gives: ["image", "video", "audio"] },
-  output: ({ path }) => kindFromPath(path),
+  output: ({ path, expects }) => (path ? kindFromPath(path) : expects ?? null),
   inputs: {},
   params: LoadParams,
   cache: false,
-  async identity({ path }) {
+  async identity({ path, label }) {
+    if (!path) throw new Error(`${label ?? "This media slot"} is empty: choose a file for it first.`);
     const f = Bun.file(resolve(path));
-    if (!(await f.exists())) throw new Error(`media.load: file not found: ${path}`);
-    return new Bun.CryptoHasher("sha256").update(await f.arrayBuffer()).digest("hex");
+    if (!(await f.exists())) throw new Error(`file not found: ${path}`);
+    // hash once per version of the file: projects are re-read often, and videos are large
+    const stamp = `${resolve(path)}|${f.size}|${f.lastModified}`;
+    let hash = hashes.get(stamp);
+    if (!hash) {
+      hash = f.arrayBuffer().then((b) => new Bun.CryptoHasher("sha256").update(b).digest("hex"));
+      hashes.set(stamp, hash);
+    }
+    return hash;
   },
   run: async ({ path }) => probe(resolve(path)),
 };
@@ -53,7 +67,9 @@ function anchorFactor(anchor: Anchor, axis: "x" | "y"): string {
 
 export const fit: NodeDef<z.infer<typeof FitParams>> = {
   type: "media.fit",
-  title: "Crop / fit",
+  title: "Crop & resize",
+  group: "tools",
+  hint: "Make it an exact shape: vertical, square or wide.",
   description:
     "Crops, scales and pads an image or video to an exact size. Use it to make 9:16 first frames from any image " +
     "(e.g. 720x1280), to letterbox a 9:16 frame into 16:9 for 16:9-only video models, or to crop a model's output back.",
@@ -61,7 +77,7 @@ export const fit: NodeDef<z.infer<typeof FitParams>> = {
   version: 1,
   io: { takes: [["image", "video"]], gives: "same" },
   output: (_p, inputs) => inputs.media ?? null,
-  inputs: { media: { kind: ["image", "video"] } },
+  inputs: { media: { kind: ["image", "video"], label: "Image or video" } },
   params: FitParams,
   async run(p, { media }, ctx) {
     const src = media!;
@@ -112,13 +128,15 @@ const AdjustParams = z.object({
 
 export const adjust: NodeDef<z.infer<typeof AdjustParams>> = {
   type: "media.adjust",
-  title: "Adjust",
+  title: "Adjust colors",
+  group: "tools",
+  hint: "Brightness, contrast, saturation and looks.",
   description: "Brightness, contrast, saturation, gamma and tone-curve presets for an image or video. Free and local.",
   category: "filter",
   version: 1,
   io: { takes: [["image", "video"]], gives: "same" },
   output: (_p, inputs) => inputs.media ?? null,
-  inputs: { media: { kind: ["image", "video"] } },
+  inputs: { media: { kind: ["image", "video"], label: "Image or video" } },
   params: AdjustParams,
   async run(p, { media }, ctx) {
     const src = media!;
@@ -128,6 +146,39 @@ export const adjust: NodeDef<z.infer<typeof AdjustParams>> = {
     if (p.curves) steps.push(`curves=preset=${p.curves}`);
     const out = ctx.tmpPath(src.kind === "image" ? "png" : "mp4");
     await filter(src, steps.join(","), out);
+    return probe(out);
+  },
+};
+
+// ------------------------------------------------------------------ video.frame
+
+const FrameParams = z.object({
+  at: z.enum(["first", "last", "time"]).optional().describe("which frame: the last one (default), the first one, or the one at `time`"),
+  time: z.number().min(0).optional().describe("seconds into the video, when at = time"),
+}).strict();
+
+export const frame: NodeDef<z.infer<typeof FrameParams>> = {
+  type: "video.frame",
+  title: "Grab frame",
+  group: "tools",
+  hint: "One still picture from a video. Use the last frame to start the next clip where this one ends.",
+  description:
+    "Video → image: one frame of a video (the last by default). Feed it to the next video.generate as firstFrame so " +
+    "two clips join seamlessly, or use it as a thumbnail. Free and local.",
+  category: "filter",
+  version: 1,
+  io: { takes: ["video"], gives: ["image"] },
+  output: () => "image",
+  inputs: { video: { kind: "video", label: "Video" } },
+  params: FrameParams,
+  async run(p, { video }, ctx) {
+    const src = video!;
+    const out = ctx.tmpPath("png");
+    const args = ["ffmpeg", "-v", "error", "-y"];
+    const at = p.at ?? "last";
+    if (at === "last") args.push("-sseof", "-0.25", "-i", src.path, "-update", "1", "-q:v", "1", out); // keeps the final decoded frame
+    else args.push("-ss", String(at === "first" ? 0 : Math.min(p.time ?? 0, Math.max(0, (src.duration ?? 0) - 0.05))), "-i", src.path, "-frames:v", "1", "-update", "1", out);
+    await exec(args);
     return probe(out);
   },
 };

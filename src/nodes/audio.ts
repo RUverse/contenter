@@ -21,7 +21,9 @@ const PCM_ONLY = /gemini.*tts|heygen-voice/i;
 
 export const speech: NodeDef<z.infer<typeof SpeechParams>> = {
   type: "audio.speech",
-  title: "Text to speech",
+  title: "Voiceover",
+  group: "sound",
+  hint: "A voice that says exactly your text. Goes on the Sound track.",
   description:
     "Text → audio: a voiceover that says exactly the given text, in a voice you pick. Put it on the timeline's " +
     "sound track. Optional voiceSample (audio) clones that voice, on models that support cloning " +
@@ -33,7 +35,7 @@ export const speech: NodeDef<z.infer<typeof SpeechParams>> = {
   textParams: ["text"],
   output: () => "audio",
   inputs: {
-    voiceSample: { kind: "audio", optional: true, description: "a recording of the voice to clone (only some models)" },
+    voiceSample: { kind: "audio", optional: true, more: true, label: "Voice to copy", description: "a recording of the voice to clone (only some models)" },
   },
   params: SpeechParams,
 
@@ -93,7 +95,9 @@ const MusicParams = z.object({
 
 export const music: NodeDef<z.infer<typeof MusicParams>> = {
   type: "audio.music",
-  title: "Generate music",
+  title: "Music",
+  group: "sound",
+  hint: "A background track from a description.",
   description:
     "Text → audio: a music track from a description (about 30 s with the clip model). Use it as the timeline's " +
     "music; it loops or is cut to the length of the piece. Paid, a few cents per track.",

@@ -44,13 +44,13 @@ export async function contactSheet(media: Media, frames: number, width: number):
  * Small cached JPEG for node cards and timeline clips. Keyed by path, size and mtime, so a
  * re-rendered file gets a new thumbnail. Videos use a frame at 40% of their length.
  */
-export async function thumbnail(cacheRoot: string, path: string, width: number): Promise<string> {
+export async function thumbnail(cacheRoot: string, path: string, width: number, wave = false): Promise<string> {
   const st = await stat(path);
-  const out = join(cacheRoot, "thumbs", `${sha(`${path}|${st.size}|${st.mtimeMs}|${width}`)}.jpg`);
+  const out = join(cacheRoot, "thumbs", `${sha(`${path}|${st.size}|${st.mtimeMs}|${width}${wave ? "|wave" : ""}`)}.jpg`);
   if (await Bun.file(out).exists()) return out;
   await mkdir(join(cacheRoot, "thumbs"), { recursive: true });
   const args = ["ffmpeg", "-v", "error", "-y"];
-  if (kindFromPath(path) === "audio") {
+  if (wave || kindFromPath(path) === "audio") {
     // sound has no picture: draw its waveform instead
     args.push("-i", path, "-filter_complex", waveform(width, Math.max(2, Math.round(width * 0.3 / 2) * 2)), "-frames:v", "1", "-q:v", "4", out);
   } else {

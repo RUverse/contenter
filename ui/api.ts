@@ -6,6 +6,7 @@ export type DataKind = Kind | "text";
 /** What a node takes or gives; a nested list means "one of these". */
 export type Sig = (DataKind | DataKind[])[];
 export type Category = "source" | "filter" | "generate";
+export type Group = "media" | "image" | "video" | "sound" | "tools";
 
 export interface OutputInfo {
   file: string;
@@ -20,26 +21,77 @@ export interface OutputInfo {
 export interface ProjectNode {
   id: string;
   type: string;
+  /** Name as wired now: "Text → Image", "Image → Video". */
+  title: string;
   params: Record<string, unknown>;
   inputs: Record<string, string>;
-  status: "source" | "ready" | "running" | "not run";
+  status: "source" | "empty" | "ready" | "running" | "not run";
+  /** Timeline item whose canvas this node is on; none = shared. */
+  scene?: string;
   /** Kind of media this node gives, known before it runs (null until its input is connected). */
   kind: Kind | null;
   takes: Sig;
   gives: Sig;
   output?: OutputInfo;
+  /** Its last result, when that no longer matches its settings: still shown, marked out of date. */
+  previous?: {
+    output: OutputInfo;
+    /** What changed since: its own settings, its connections, or something before it. */
+    why: "settings" | "inputs" | "upstream";
+    /** Whether going back to the settings that made it would make it current again. */
+    restorable: boolean;
+  };
+  /** Why its last run failed. */
+  error?: string;
+  /** What generating it costs, when it is paid and not generated yet (null = unknown). */
+  cost?: number | null;
 }
 
-export interface Clip { node: string; in?: number; out?: number; duration?: number }
+export const TRANSITIONS = ["crossfade", "fade-black", "fade-white", "slide-left", "slide-up", "wipe-left", "zoom", "blur"] as const;
+export const MOTIONS = ["zoom-in", "zoom-out", "pan-left", "pan-right", "pan-up", "pan-down"] as const;
+export type TransitionType = (typeof TRANSITIONS)[number];
+export type Motion = (typeof MOTIONS)[number];
+
+export interface Clip {
+  id: string; title?: string; node?: string; in?: number; out?: number; duration?: number;
+  speed?: number; volume?: number; transition?: { type: TransitionType; duration?: number }; motion?: Motion;
+}
+/** A picture laid over the main video from `start`. The main video's sound keeps playing under it. */
+export interface Overlay {
+  id: string; title?: string; node?: string; start: number; in?: number; out?: number; duration?: number;
+  speed?: number; volume?: number; motion?: Motion;
+}
 export interface TextItem {
   text: string; start: number; end: number;
   position?: "top" | "center" | "bottom"; y?: number; size?: number; font?: string; weight?: number;
   color?: string; stroke?: string; strokeWidth?: number; box?: string; align?: "left" | "center" | "right";
   maxWidth?: number; fade?: number;
 }
-export interface Sound { node: string; start: number; in?: number; out?: number; volume?: number }
+export interface Sound { id: string; node: string; start: number; in?: number; out?: number; volume?: number }
 export interface Music { path?: string; node?: string; duck?: boolean; offset?: number; volume?: number; fadeIn?: number; fadeOut?: number }
-export interface Timeline { clips: Clip[]; texts: TextItem[]; audio?: Sound[]; music?: Music | null; clipVolume?: number }
+export interface Timeline { clips: Clip[]; overlays?: Overlay[]; texts: TextItem[]; audio?: Sound[]; music?: Music | null; clipVolume?: number }
+/** What can be sent when saving: new clips and sounds may leave their id out. */
+export interface TimelinePatch {
+  clips?: (Omit<Clip, "id"> & { id?: string })[];
+  overlays?: (Omit<Overlay, "id"> & { id?: string })[];
+  texts?: TextItem[];
+  audio?: (Omit<Sound, "id"> & { id?: string })[];
+  music?: Music | null;
+  clipVolume?: number;
+}
+
+export interface LayoutClip {
+  id: string;
+  /** The canvas this clip opens. */
+  scene: string;
+  at: number;
+  len: number;
+  overlap: number;
+  kind: Kind | null;
+  ready: boolean;
+  /** Videos: length of the source (planned length before it is generated). */
+  full?: number;
+}
 
 export type Stage = "plan" | "stills" | "motion" | "edit" | "done";
 /** todo: nothing to look at yet; waiting: ready for the user; approved / changes: the user's verdict on what is there now. */
@@ -64,16 +116,25 @@ export interface Storyboard {
 export type Verdict = "approved" | "changes" | "clear";
 
 export interface Budget { daily_budget_usd: number; spent_today_usd: number; in_flight_usd: number; remaining_usd: number }
+export interface Format { width: number; height: number; fps: number }
 
 export interface Project {
   name: string;
-  format: { width: number; height: number; fps: number };
+  title: string;
+  format: Format;
   storyboard: Storyboard | null;
   nodes: ProjectNode[];
   timeline: Timeline;
-  ui: { positions?: Record<string, { x: number; y: number }> };
-  timeline_seconds: number | string;
+  layout: { total: number; clips: LayoutClip[]; overlays: LayoutClip[] };
+  ui: {
+    positions?: Record<string, { x: number; y: number }>;
+    /** Where a node sits on a canvas that isn't its own: canvas id → node id → position. */
+    scenePositions?: Record<string, Record<string, { x: number; y: number }>>;
+  };
+  timeline_seconds: number;
+  timeline_ready: boolean;
   last_render: string | null;
+  history: { undo: number; redo: number };
   budget: Budget;
 }
 
@@ -87,15 +148,19 @@ export interface JsonSchema {
   maximum?: number;
 }
 
+export interface InputSpec { kind: Kind | Kind[]; optional: boolean; label: string; more: boolean; description?: string }
+
 export interface NodeType {
   type: string;
   title: string;
   category: Category;
+  group: Group;
+  hint: string;
   paid: boolean;
   description: string;
   takes: Sig;
   gives: Sig | "same";
-  inputs: Record<string, { kind: Kind | Kind[]; optional: boolean; description?: string }>;
+  inputs: Record<string, InputSpec>;
   params: JsonSchema;
 }
 
@@ -145,6 +210,15 @@ export interface ImageModel {
 export interface SpeechModel { id: string; voices: string[]; usd_per_1000_characters: number }
 export interface MusicModel { id: string; usd_per_track: number | string }
 
+export interface ProjectCard { name: string; title: string; format: Format; clips: number; nodes: number; thumb: string | null; updated: number }
+export interface WorkflowCard {
+  id: string; title: string; description: string; cost?: string; format: Format; clips: number; nodes: number;
+  inputs: { id: string; label: string; kind: Kind; hint?: string }[];
+  fields: { id: string; label: string; default: string; hint?: string; multiline?: boolean }[];
+}
+export interface Home { projects: ProjectCard[]; workflows: WorkflowCard[]; budget: Budget }
+export interface Draft { file: string | null; duration: number; pending: string[] }
+
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const isForm = body instanceof FormData;
   const res = await fetch(url, {
@@ -160,17 +234,34 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
 const P = (name: string) => `/api/projects/${encodeURIComponent(name)}`;
 
 export const api = {
-  projects: () => call<string[]>("GET", "/api/projects"),
-  createProject: (name: string) => call<unknown>("POST", "/api/projects", { name }),
+  home: () => call<Home>("GET", "/api/home"),
+  createProject: (body: { title: string; format?: Partial<Format>; workflow?: string; inputs?: Record<string, string>; fields?: Record<string, string> }) =>
+    call<{ name: string; title: string }>("POST", "/api/projects", body),
   project: (name: string) => call<Project>("GET", P(name)),
-  addNode: (project: string, node: { id: string; type: string; params?: Record<string, unknown>; inputs?: Record<string, string>; position?: { x: number; y: number } }) =>
-    call<unknown>("POST", `${P(project)}/nodes`, node),
+  renameProject: (name: string, title: string) => call<unknown>("PATCH", P(name), { title }),
+  deleteProject: (name: string) => call<unknown>("DELETE", P(name)),
+  duplicateProject: (name: string) => call<{ name: string; title: string }>("POST", `${P(name)}/duplicate`, {}),
+  saveWorkflow: (name: string, body: { title: string; description?: string }) =>
+    call<{ id: string; title: string; file: string }>("POST", `${P(name)}/workflow`, body),
+  undo: (name: string) => call<unknown>("POST", `${P(name)}/undo`),
+  redo: (name: string) => call<unknown>("POST", `${P(name)}/redo`),
+  draft: (name: string) => call<Draft>("POST", `${P(name)}/draft`),
+  addNode: (project: string, node: {
+    id: string; type: string; params?: Record<string, unknown>; inputs?: Record<string, string>;
+    position?: { x: number; y: number }; scene?: string;
+  }) => call<unknown>("POST", `${P(project)}/nodes`, node),
   updateNode: (project: string, id: string, patch: { params?: Record<string, unknown>; inputs?: Record<string, string | null> }) =>
     call<unknown>("PATCH", `${P(project)}/nodes/${encodeURIComponent(id)}`, patch),
   removeNode: (project: string, id: string) => call<unknown>("DELETE", `${P(project)}/nodes/${encodeURIComponent(id)}`),
-  setPositions: (project: string, positions: Record<string, { x: number; y: number }>) =>
-    call<unknown>("PUT", `${P(project)}/positions`, positions),
-  setTimeline: (project: string, patch: Partial<Timeline>) => call<Timeline>("PUT", `${P(project)}/timeline`, patch),
+  /** Put a node's settings and connections back to the ones that made its last result. */
+  restoreNode: (project: string, id: string) => call<unknown>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/restore`),
+  improvePrompt: (project: string, id: string, text: string) =>
+    call<{ text: string; cost_usd: number }>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/improve`, { text }),
+  setPositions: (project: string, positions: Record<string, { x: number; y: number }>, scene?: string | null) =>
+    call<unknown>("PUT", `${P(project)}/positions`, { positions, ...(scene ? { scene } : {}) }),
+  setTimeline: (project: string, patch: TimelinePatch) => call<Timeline>("PUT", `${P(project)}/timeline`, patch),
+  removeTimelineItem: (project: string, id: string) =>
+    call<{ removed: string; removed_nodes: string[] }>("DELETE", `${P(project)}/timeline/${encodeURIComponent(id)}`),
   linkShot: (project: string, shot: string, patch: { still?: string | null; clip?: string | null }) =>
     call<Storyboard>("PUT", `${P(project)}/storyboard`, { shotUpdates: [{ id: shot, ...patch }] }),
   review: (project: string, target: string, verdict: Verdict, note?: string) =>
@@ -194,8 +285,12 @@ export const api = {
 export const mediaUrl = (path: string, version?: string | number) =>
   `/media?p=${encodeURIComponent(path)}${version ? `&v=${version}` : ""}`;
 export const thumbUrl = (path: string, width = 240) => `/thumb?p=${encodeURIComponent(path)}&w=${width}`;
+/** The sound of a file drawn as a waveform (also for videos). */
+export const waveUrl = (path: string, width = 480) => `${thumbUrl(path, width)}&wave`;
 export const stripUrl = (path: string, frames: number, height: number) =>
   `/strip?p=${encodeURIComponent(path)}&n=${frames}&h=${height}`;
 
-export const money = (usd: number) => (usd < 0.1 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`);
+export const money = (usd: number) => (usd < 0.1 ? `$${usd.toFixed(3).replace(/0$/, "")}` : `$${usd.toFixed(2)}`);
 export const secs = (s: number) => `${s.toFixed(s < 10 ? 1 : 0)}s`;
+/** 0:07.4 */
+export const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;

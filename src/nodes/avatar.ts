@@ -36,7 +36,9 @@ const WORDS_PER_SECOND = 2.5;
 
 export const avatar: NodeDef<z.infer<typeof Params>> = {
   type: "video.avatar",
-  title: "Talking avatar",
+  title: "Talking photo",
+  group: "video",
+  hint: "A photo of a person that says exactly your script, with lip sync.",
   description:
     "Image + text → video + audio: turns one photo of a person or character into a lip-synced talking clip that " +
     "says exactly the script in a built-in voice, as long as the script takes. Use it when the exact words matter " +
@@ -49,7 +51,7 @@ export const avatar: NodeDef<z.infer<typeof Params>> = {
   output: () => "video",
   sound: () => true,
   inputs: {
-    photo: { kind: "image", description: "the face to animate, framed the way the clip should be" },
+    photo: { kind: "image", label: "Photo of the person", description: "the face to animate, framed the way the clip should be" },
   },
   params: Params,
 

@@ -53,12 +53,12 @@ export function StoryboardView() {
           <div className="board-section-head"><h2 id="final-h">Final cut</h2></div>
           <div className="final-row">
             {sb.final.file ? (
-              <button type="button" className="final-thumb" onClick={() => s.setPreviewMode("reel")} aria-label="Play the reel in the preview">
+              <button type="button" className="final-thumb" onClick={() => s.setPreviewMode("export")} aria-label="Play the exported video in the preview">
                 <img src={`${thumbUrl(sb.final.file, 200)}&v=${s.reelVersion}`} alt="" />
               </button>
             ) : <div className="final-thumb placeholder" aria-hidden="true" />}
             <div className="final-body">
-              <p className="muted">{sb.final.file ? "The rendered reel. Play it in the preview on the right." : "Your agent renders the reel once every clip is approved."}</p>
+              <p className="muted">{sb.final.file ? "The exported video. Play it in the preview on the right." : "Your agent exports the video once every clip is approved."}</p>
               {sb.stage === "edit" || sb.stage === "done" ? <Verdict target="final" item={sb.final} approveLabel="Approve the cut" /> : null}
             </div>
           </div>
@@ -177,7 +177,7 @@ function ShotMedia({ step, label, aspect }: { step: StepView; label: string; asp
       type="button"
       className={`shot-media ${selected ? "is-selected" : ""}`}
       style={{ aspectRatio: aspect }}
-      onClick={() => { s.setPreviewMode("selection"); s.select({ kind: "node", id: step.node! }); }}
+      onClick={() => s.select({ kind: "node", id: step.node! })}
       aria-label={`${label}: show ${step.node} in the preview and settings`}
       title="Show it in the preview, with its settings"
     >

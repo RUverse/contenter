@@ -1,22 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  api, mediaUrl, money, secs, type Clip, type Estimate, type ImageModel, type JsonSchema, type ProjectNode, type Sound,
-  type SpeechModel, type TextItem, type VideoModel,
+  MOTIONS, TRANSITIONS, api, mediaUrl, money, secs, type Clip, type JsonSchema, type Overlay, type ProjectNode, type Sound, type TextItem,
 } from "./api";
-import { ConfirmSpend } from "./ConfirmSpend";
+import { ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft } from "./nodeform";
 import { Signature } from "./Sig";
-import { outputKind, useStudio } from "./studio";
+import { FORMATS, TEXT_FIELD, capabilityOptions, outputKind, sceneTitle, soundLabel, useStudio } from "./studio";
+import { removeSelected, splitAtPlayhead } from "./Timeline";
 
 export function Inspector() {
   const s = useStudio();
   const sel = s.selection;
-  let body: React.ReactNode = <p className="hint">Select a node or a timeline item to edit it.</p>;
+  let body: React.ReactNode = <p className="hint">Select a node or something on the timeline to change its settings.</p>;
   if (sel?.kind === "node") {
     const node = s.project.nodes.find((n) => n.id === sel.id);
     if (node) body = <NodeInspector key={node.id} node={node} />;
-  } else if (sel?.kind === "clip") body = <ClipInspector key={`c${sel.index}`} index={sel.index} />;
+  } else if (sel?.kind === "clip") body = <ClipInspector key={sel.id} id={sel.id} />;
+  else if (sel?.kind === "overlay") body = <OverlayInspector key={sel.id} id={sel.id} />;
   else if (sel?.kind === "text") body = <TextInspector key={`t${sel.index}`} index={sel.index} />;
-  else if (sel?.kind === "sound") body = <SoundInspector key={`s${sel.index}`} index={sel.index} />;
+  else if (sel?.kind === "sound") body = <SoundInspector key={sel.id} id={sel.id} />;
   else if (sel?.kind === "music") body = <MusicInspector />;
   return <section className="inspector" aria-label="Settings">{body}</section>;
 }
@@ -44,15 +45,19 @@ function NumberField(props: { label: string; value: unknown; onCommit(v: number 
   );
 }
 
-function SelectField(props: { label: string; value: unknown; options: (string | number)[]; labels?: Record<string, string>; onChange(v: string | null): void; allowDefault?: boolean }) {
+function SelectField(props: {
+  label: string; value: unknown; options: (string | number)[]; labels?: Record<string, string>; onChange(v: string | null): void;
+  /** Label of the "nothing chosen" option; false = no such option. */
+  none?: string | false; wide?: boolean;
+}) {
   const value = props.value === undefined || props.value === null ? "" : String(props.value);
   const opts = props.options.map(String);
   if (value && !opts.includes(value)) opts.unshift(value);
   return (
-    <label className="field">
+    <label className={props.wide ? "field wide" : "field"}>
       <span className="field-label">{props.label}</span>
       <select value={value} onChange={(e) => props.onChange(e.target.value === "" ? null : e.target.value)}>
-        {(props.allowDefault ?? true) && <option value="">Default</option>}
+        {props.none !== false && <option value="">{props.none ?? "Default"}</option>}
         {opts.map((o) => <option key={o} value={o}>{props.labels?.[o] ?? o}</option>)}
       </select>
     </label>
@@ -71,151 +76,72 @@ function TextAreaField(props: { label: string; value: unknown; onCommit(v: strin
   );
 }
 
-const label = (key: string) => (key.charAt(0).toUpperCase() + key.slice(1)).replace(/_/g, " ");
-const closest = (list: number[], v: number) => list.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
-const videoPrice = (m: VideoModel) => {
-  const p = m.usd_per_second_no_audio;
-  if (typeof p === "string") return "token priced";
-  const min = Math.min(...Object.values(p));
-  return Number.isFinite(min) ? `from ${money(min)}/s` : "";
-};
-
-/** When the model changes, move dependent settings onto values the new model supports. */
-function coerceForModel(type: string, params: Record<string, unknown>, vm?: VideoModel, im?: ImageModel, sm?: SpeechModel): Record<string, unknown> {
-  const patch: Record<string, unknown> = {};
-  const fix = (key: string, allowed: (string | number)[] | null | undefined, prefer?: string | number) => {
-    if (!allowed?.length || params[key] === undefined) return;
-    if (allowed.map(String).includes(String(params[key]))) return;
-    patch[key] = typeof params[key] === "number" && typeof allowed[0] === "number"
-      ? closest(allowed as number[], params[key] as number)
-      : prefer !== undefined && allowed.map(String).includes(String(prefer)) ? prefer : allowed[0];
-  };
-  if (type === "video.generate" && vm) {
-    fix("duration", vm.durations);
-    fix("resolution", vm.resolutions, "720p");
-    fix("aspect_ratio", vm.aspect_ratios, "9:16");
-    if (!vm.audio && params.generate_audio !== undefined) patch.generate_audio = null;
-    if (params.size !== undefined) patch.size = null;
-  }
-  if (type === "audio.speech" && sm) {
-    // voices are per model: keep the name if the new model has it, otherwise take its first voice
-    if (sm.voices.length ? !sm.voices.includes(String(params.voice)) : params.voice !== undefined) patch.voice = sm.voices[0] ?? null;
-  }
-  if (type === "image.generate" && im) {
-    fix("aspect_ratio", im.aspect_ratios, "9:16");
-    fix("resolution", im.resolutions, "1K");
-    if (!im.seed && params.seed !== undefined) patch.seed = null;
-  }
-  return patch;
+function Slider(props: { label: string; value: number; min: number; max: number; step: number; show: string; onCommit(v: number): void; wide?: boolean }) {
+  return (
+    <label className={props.wide ? "field wide" : "field"}>
+      <span className="field-label">{props.label} <span className="num">{props.show}</span></span>
+      <input type="range" min={props.min} max={props.max} step={props.step} defaultValue={props.value} key={props.value}
+        onPointerUp={(e) => props.onCommit(Number((e.target as HTMLInputElement).value))}
+        onKeyUp={(e) => props.onCommit(Number((e.target as HTMLInputElement).value))} />
+    </label>
+  );
 }
+
+/** Settings by the name a person would use. */
+const LABELS: Record<string, string> = {
+  aspect_ratio: "Shape", duration: "Length", resolution: "Quality", generate_audio: "Make sound and speech too (costs more)",
+  motion_prompt: "Body language", instructions: "How to say it", speed: "Speaking speed", voice: "Voice", mode: "Fill or fit",
+  anchor: "Keep which part", background: "Background color", brightness: "Brightness", contrast: "Contrast",
+  saturation: "Color strength", gamma: "Midtones", curves: "Look", at: "Which frame", time: "At second",
+  fit_frames: "Crop the start image to the clip's shape", width: "Width", height: "Height", seed: "Seed", take: "Version",
+};
+const VALUE_LABELS: Record<string, Record<string, string>> = {
+  mode: { cover: "Fill the frame (crops)", contain: "Fit inside (adds bars)" },
+  at: { last: "The last frame", first: "The first frame", time: "A moment I pick" },
+  duration: {},
+};
+const label = (key: string) => LABELS[key] ?? (key.charAt(0).toUpperCase() + key.slice(1)).replace(/_/g, " ");
 
 // ------------------------------------------------------------ node
 
 function NodeInspector({ node }: { node: ProjectNode }) {
   const s = useStudio();
   const def = s.types[node.type];
-  const [draft, setDraft] = useState<Record<string, unknown>>(node.params);
-  const pending = useRef<Record<string, unknown>>({});
-  const timer = useRef<Timer | undefined>(undefined);
-  const paramsKey = JSON.stringify(node.params);
-  const inputsKey = JSON.stringify(node.inputs);
+  const form = useNodeDraft(node);
+  const { draft, set } = form;
   const projectName = s.project.name;
-
-  useEffect(() => { if (!Object.keys(pending.current).length) setDraft(node.params); }, [paramsKey]);
-
-  const flush = useCallback(async () => {
-    clearTimeout(timer.current);
-    const patch = pending.current;
-    pending.current = {};
-    if (!Object.keys(patch).length) return;
-    const ok = await s.act(() => api.updateNode(projectName, node.id, { params: patch }));
-    if (ok === undefined) setDraft(node.params);
-    s.refresh();
-  }, [projectName, node.id, paramsKey, s.act, s.refresh]);
-  const flushRef = useRef(flush);
-  flushRef.current = flush;
-  useEffect(() => () => { void flushRef.current(); }, []);
-
-  const set = (patch: Record<string, unknown>, delay = 0) => {
-    setDraft((d) => {
-      const next = { ...d };
-      for (const [k, v] of Object.entries(patch)) { if (v === null) delete next[k]; else next[k] = v; }
-      return next;
-    });
-    Object.assign(pending.current, patch);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flushRef.current(), delay);
-  };
-
-  const [est, setEst] = useState<Estimate | null>(null);
-  const [estError, setEstError] = useState<string | null>(null);
-  useEffect(() => {
-    if (node.type === "media.load") return;
-    let alive = true;
-    api.estimate(projectName, [node.id])
-      .then((e) => { if (alive) { setEst(e); setEstError(null); } })
-      .catch((e) => { if (alive) { setEst(null); setEstError(e instanceof Error ? e.message : String(e)); } });
-    return () => { alive = false; };
-  }, [projectName, node.id, paramsKey, inputsKey, node.status]);
 
   if (!def) return <p className="hint">Unknown node type {node.type}.</p>;
   const props = def.params.properties ?? {};
-  const isVideoNode = node.type === "video.generate" || node.type === "video.avatar";
-  const vm = isVideoNode ? s.videoModels.find((m) => m.id === draft.model) : undefined;
+  const vm = node.type === "video.generate" ? s.videoModels.find((m) => m.id === draft.model) : undefined;
   const im = node.type === "image.generate" ? s.imageModels.find((m) => m.id === draft.model) : undefined;
-  const sm = node.type === "audio.speech" ? s.speechModels.find((m) => m.id === draft.model) : undefined;
-  const capabilityOptions = (key: string): (string | number)[] | null => {
-    if (vm) {
-      if (key === "duration") return vm.durations;
-      if (key === "resolution") return vm.resolutions;
-      if (key === "aspect_ratio") return vm.aspect_ratios;
-    }
-    if (sm && key === "voice" && sm.voices.length) return sm.voices;
-    if (im) {
-      if (key === "aspect_ratio") return im.aspect_ratios ?? null;
-      if (key === "resolution") return im.resolutions ?? null;
-    }
-    return null;
-  };
-
-  // models offered for this node, with what each costs
-  const modelOptions: { id: string; label: string }[] =
-    node.type === "video.generate" ? s.videoModels.filter((m) => m.durations?.length).map((m) => ({ id: m.id, label: `${m.id}  (${videoPrice(m)})` }))
-    : node.type === "video.avatar" ? s.videoModels.filter((m) => m.id.includes("avatar")).map((m) => ({ id: m.id, label: `${m.id}  (${videoPrice(m)})` }))
-    : node.type === "image.generate" ? s.imageModels.map((m) => ({ id: m.id, label: `${m.id}  (${typeof m.usd_per_image === "number" ? `${money(m.usd_per_image)}/image` : "token priced"})` }))
-    : node.type === "audio.speech" ? s.speechModels.map((m) => ({ id: m.id, label: `${m.id}  (${m.usd_per_1000_characters ? `${money(m.usd_per_1000_characters)} per 1,000 characters` : "free"})` }))
-    : node.type === "audio.music" ? s.musicModels.map((m) => ({ id: m.id, label: `${m.id}  (${typeof m.usd_per_track === "number" ? `${money(m.usd_per_track)}/track` : "see OpenRouter"})` }))
-    : [];
-  if (draft.model && !modelOptions.some((m) => m.id === draft.model)) modelOptions.unshift({ id: String(draft.model), label: String(draft.model) });
-
-  // free text gets a big box at the top; the rest of the fields follow the node's schema
-  const textKey = (["prompt", "text", "script"] as const).find((k) => k in props);
-  const TEXT_LABEL: Record<string, [string, string]> = {
-    "video.generate": ["Prompt", "What happens: action, expression, camera…"],
-    "image.generate": ["Prompt", "What to show, and how to use the reference images…"],
-    "audio.music": ["Prompt", "Genre, mood, tempo, instruments… Add “instrumental, no vocals” for a background track."],
-    "audio.speech": ["What to say", "The exact words to speak."],
-    "video.avatar": ["Script", "The exact words the person says."],
-    "media.text": ["Text", "Your headline. Press Enter for a new line."],
-  };
+  const textKey = TEXT_FIELD[node.type]?.key;
   const isTextNode = node.type === "media.text";
-  const hidden = new Set(["size", "take", "seed", "model", "prompt", "text", "script", "voice_id"]);
+
+  const advanced = new Set(["seed", "take", "size", "voice_id", "fit_frames", "crop", "gamma", "anchor", "background", "strokeWidth", "maxWidth", "y"]);
+  const hidden = new Set(["model", "expects", "label", "path", "size", ...(textKey ? [textKey] : [])]);
   if (isTextNode) for (const k of Object.keys(props)) hidden.add(k);
+  if (node.type === "media.fit") { hidden.add("width"); hidden.add("height"); }
   if (node.type === "video.generate" && vm && !vm.audio) hidden.add("generate_audio");
   if (node.type === "image.generate" && im && !im.seed) hidden.add("seed");
+  if (node.type === "video.frame" && draft.at !== "time") hidden.add("time");
 
   const field = (key: string, schema: JsonSchema) => {
     const value = draft[key];
-    const opts = capabilityOptions(key);
-    if (opts) return <SelectField key={key} label={label(key)} value={value} options={opts} onChange={(v) => set({ [key]: v === null ? null : schema.type === "number" || schema.type === "integer" ? Number(v) : v })} />;
-    if (schema.enum) return <SelectField key={key} label={label(key)} value={value} options={schema.enum} onChange={(v) => set({ [key]: v })} />;
-    if (schema.type === "number" || schema.type === "integer") {
-      return <NumberField key={key} label={label(key)} value={value} min={schema.minimum} max={schema.maximum} step={schema.type === "integer" ? 1 : undefined} onCommit={(v) => set({ [key]: v })} />;
+    const opts = capabilityOptions(s, node, draft, key);
+    const numeric = schema.type === "number" || schema.type === "integer";
+    if (opts) {
+      const labels = key === "duration" ? Object.fromEntries(opts.map((o) => [String(o), `${o} seconds`])) : undefined;
+      return <SelectField key={key} label={label(key)} value={value} options={opts} labels={labels} onChange={(v) => set({ [key]: v === null ? null : numeric ? Number(v) : v })} />;
+    }
+    if (schema.enum) return <SelectField key={key} label={label(key)} value={value} options={schema.enum} labels={VALUE_LABELS[key] ?? Object.fromEntries(schema.enum.map((o) => [o, o.replace(/_/g, " ")]))} onChange={(v) => set({ [key]: v })} />;
+    if (numeric) {
+      return <NumberField key={key} label={label(key)} value={value} min={schema.minimum} max={schema.maximum} step={schema.type === "integer" ? 1 : 0.1} onCommit={(v) => set({ [key]: v })} />;
     }
     if (schema.type === "boolean") {
       return (
-        <label key={key} className="field check">
-          <input type="checkbox" checked={!!value} onChange={(e) => set({ [key]: e.target.checked })} />
+        <label key={key} className="field check wide">
+          <input type="checkbox" checked={key === "fit_frames" ? value !== false : !!value} onChange={(e) => set({ [key]: e.target.checked })} />
           <span>{label(key)}</span>
         </label>
       );
@@ -224,103 +150,108 @@ function NodeInspector({ node }: { node: ProjectNode }) {
       const c = (value ?? {}) as Record<string, number>;
       return (
         <fieldset key={key} className="field wide crop">
-          <legend className="field-label">Crop (source pixels)</legend>
-          {(["x", "y", "w", "h"] as const).map((k) => (
-            <NumberField key={k} label={k} value={c[k]} step={1} min={0} onCommit={(v) => {
+          <legend className="field-label">Cut out a region first (pixels of the original)</legend>
+          {([["x", "Left"], ["y", "Top"], ["w", "Width"], ["h", "Height"]] as const).map(([k, name]) => (
+            <NumberField key={k} label={name} value={c[k]} step={1} min={0} onCommit={(v) => {
               const next = { ...c, [k]: v ?? 0 };
               set({ crop: next.w && next.h ? next : null });
             }} />
           ))}
-          {value ? <button type="button" className="btn ghost small" onClick={() => set({ crop: null })}>Remove crop</button> : null}
+          {value ? <button type="button" className="btn ghost small" onClick={() => set({ crop: null })}>Remove</button> : null}
         </fieldset>
       );
     }
     return (
-      <label key={key} className="field">
+      <label key={key} className={key === "motion_prompt" || key === "instructions" ? "field wide" : "field"}>
         <span className="field-label">{label(key)}</span>
-        <input type="text" value={String(value ?? "")} onChange={(e) => set({ [key]: e.target.value || null }, 600)} onBlur={() => void flush()} />
+        <input type="text" value={String(value ?? "")} onChange={(e) => set({ [key]: e.target.value || null }, 600)} onBlur={() => void form.flush()} />
       </label>
     );
   };
 
   const out = node.output;
   const others = s.project.nodes.filter((n) => n.id !== node.id);
+  const main = Object.entries(props).filter(([k]) => !hidden.has(k) && !advanced.has(k));
+  const extra = Object.entries(props).filter(([k]) => !hidden.has(k) && advanced.has(k));
+  const imageAssets = s.assets;
 
   return (
     <div className="node-inspector">
-      <header className={`insp-head cat-${def.category}`}>
-        <h2>{def.title}</h2>
-        <span className="insp-id">{node.id}</span>
+      <header className={`insp-head k-${node.kind ?? "none"}`}>
+        <h2>{node.type === "media.load" ? String(node.params.label ?? def.title) : node.title}</h2>
+        <span className="insp-id" title="This node's id, as your AI agent sees it">{node.id}</span>
       </header>
-
+      <p className="hint">{def.hint}{node.scene ? ` On the canvas of ${sceneTitle(s.project, node.scene)}.` : " Shared: any clip can use it."}</p>
       <Signature takes={node.takes} gives={node.gives} />
 
       {out && (
         <dl className="facts">
-          <div><dt>Output</dt><dd className="num">{out.kind === "audio" ? `${secs(out.duration ?? 0)} of audio` : `${out.width}×${out.height}${out.duration ? `, ${secs(out.duration)}` : ""}${out.audio ? ", with sound" : ""}`}</dd></div>
+          <div><dt>Result</dt><dd className="num">{out.kind === "audio" ? `${secs(out.duration ?? 0)} of sound` : `${out.width}×${out.height}${out.duration ? `, ${secs(out.duration)}` : ""}${out.audio ? ", with sound" : ""}`}</dd></div>
           {out.stats?.cost ? <div><dt>Cost</dt><dd className="num cost">{money(out.stats.cost)}</dd></div> : null}
           {out.stats?.seconds && def.paid ? <div><dt>Took</dt><dd className="num">{secs(out.stats.seconds)}</dd></div> : null}
           <div><dt>File</dt><dd><a href={mediaUrl(out.file)} target="_blank" rel="noreferrer">Open</a></dd></div>
         </dl>
       )}
 
+      {!out && node.previous && <StaleNote node={node} />}
+
       {node.type !== "media.load" && (
         <div className="run-row">
           {node.status === "ready" ? (
             <>
               <span className="up-to-date">Up to date</span>
-              {def.paid && <button type="button" className="btn ghost small" onClick={() => set({ take: Number(draft.take ?? 0) + 1 })} title="Same settings, new variation">New take</button>}
+              {def.paid && <button type="button" className="btn ghost small" onClick={() => set({ take: Number(draft.take ?? 0) + 1 })} title="Same settings, a new try">Try again</button>}
             </>
-          ) : node.status === "running" ? (
-            <span className="up-to-date running"><span className="pulse" aria-hidden="true" />Generating…</span>
-          ) : (
-            <ConfirmSpend className="btn primary" estimate={est} disabled={!est} label={def.paid ? "Generate" : "Run"}
-              onRun={() => est && s.run({ nodes: [node.id], estimate: est })} />
-          )}
+          ) : <RunButton node={node} />}
         </div>
       )}
-      {estError && <p className="field-error" role="alert">{estError}</p>}
 
       <div className="fields">
         {"model" in props && (
           <label className="field wide">
             <span className="field-label">Model</span>
-            <select value={String(draft.model ?? "")} onChange={(e) => {
-              const id = e.target.value;
-              set({
-                model: id,
-                ...coerceForModel(node.type, draft, isVideoNode ? s.videoModels.find((m) => m.id === id) : undefined,
-                  s.imageModels.find((m) => m.id === id), s.speechModels.find((m) => m.id === id)),
-              });
-            }}>
-              {modelOptions.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-            </select>
+            <ModelSelect node={node} form={form} />
           </label>
         )}
-        {textKey && (
-          <TextAreaField label={TEXT_LABEL[node.type]?.[0] ?? label(textKey)} value={draft[textKey]} rows={isTextNode ? 3 : 5}
-            placeholder={TEXT_LABEL[node.type]?.[1]} onCommit={(v) => set({ [textKey]: v })} />
-        )}
+        {textKey && <div className="field wide"><PromptBox node={node} form={form} rows={isTextNode ? 3 : 6} labelled /></div>}
         {isTextNode && <TextStyleFields t={draft as Partial<TextItem>} update={(patch) => set(patch)} />}
-        {Object.entries(props).filter(([k]) => !hidden.has(k)).map(([k, sch]) => field(k, sch))}
-        {def.paid && (
+        {node.type === "media.load" && (
+          <SelectField wide label="File" value={draft.path || null} none="Choose a file" options={imageAssets.filter((a) => !draft.expects || a.kind === draft.expects).map((a) => a.path)}
+            labels={Object.fromEntries(imageAssets.map((a) => [a.path, a.path.replace("assets/", "")]))} onChange={(v) => set({ path: v ?? "" })} />
+        )}
+        {node.type === "media.fit" && (
+          <div className="field wide">
+            <span className="field-label">Shape</span>
+            <div className="preset-row">
+              {FORMATS.map((f) => (
+                <button key={f.id} type="button" className={`btn small ${draft.width === f.width && draft.height === f.height ? "active" : "ghost"}`}
+                  onClick={() => set({ width: f.width, height: f.height })} title={`${f.width}×${f.height}`}>{f.label} {f.id}</button>
+              ))}
+            </div>
+            <div className="fields inner">
+              <NumberField label="Width" suffix="px" value={draft.width} step={2} min={2} onCommit={(v) => v && set({ width: Math.round(v / 2) * 2 })} />
+              <NumberField label="Height" suffix="px" value={draft.height} step={2} min={2} onCommit={(v) => v && set({ height: Math.round(v / 2) * 2 })} />
+            </div>
+          </div>
+        )}
+        {main.map(([k, sch]) => field(k, sch))}
+        {extra.length > 0 && (
           <details className="advanced">
-            <summary>Advanced</summary>
-            {"seed" in props && !hidden.has("seed") && field("seed", props.seed!)}
-            {"take" in props && <NumberField label="Take" value={draft.take} step={1} onCommit={(v) => set({ take: v })} />}
+            <summary>More settings</summary>
+            {extra.map(([k, sch]) => field(k, sch))}
           </details>
         )}
       </div>
 
       {Object.keys(def.inputs).length > 0 && (
         <div className="fields">
-          <h3 className="side-heading">Inputs</h3>
+          <h3 className="side-heading">Connected to</h3>
           {Object.entries(def.inputs).map(([name, spec]) => {
             const want = Array.isArray(spec.kind) ? spec.kind : [spec.kind];
             const candidates = others.filter((o) => { const k = outputKind(s.project, o.id); return !k || want.includes(k); });
             return (
-              <SelectField key={name} label={`${name}${spec.optional ? "" : " (required)"}`} value={node.inputs[name]} allowDefault={false}
-                options={["", ...candidates.map((c) => c.id)]} labels={{ "": "Not connected" }}
+              <SelectField key={name} label={spec.label} value={node.inputs[name]} none="Nothing"
+                options={candidates.map((c) => c.id)}
                 onChange={(v) => void s.act(() => api.updateNode(projectName, node.id, { inputs: { [name]: v } })).then(s.refresh)} />
             );
           })}
@@ -344,46 +275,147 @@ function useTimelineSave() {
     s.act(() => api.setTimeline(s.project.name, patch)).then((r) => { s.refresh(); return r; });
 }
 
-function ClipInspector({ index }: { index: number }) {
+const TRANSITION_NAMES: Record<string, string> = {
+  crossfade: "Crossfade", "fade-black": "Dip to black", "fade-white": "Dip to white", "slide-left": "Slide in from the right",
+  "slide-up": "Slide up", "wipe-left": "Wipe", zoom: "Zoom in", blur: "Blur",
+};
+const MOTION_NAMES: Record<string, string> = {
+  "zoom-in": "Slow zoom in", "zoom-out": "Slow zoom out", "pan-left": "Drift left", "pan-right": "Drift right", "pan-up": "Drift up", "pan-down": "Drift down",
+};
+
+function ClipInspector({ id }: { id: string }) {
   const s = useStudio();
   const save = useTimelineSave();
   const clips = s.project.timeline.clips;
+  const index = clips.findIndex((c) => c.id === id);
   const clip = clips[index];
   if (!clip) return <p className="hint">That clip is no longer on the timeline.</p>;
-  const node = s.project.nodes.find((n) => n.id === clip.node);
-  const isVideo = (node?.output?.kind ?? (node ? outputKind(s.project, node.id) : null)) === "video";
-  const full = node?.output?.duration;
-  const update = (patch: Partial<Clip>) => {
-    const next = { ...clip };
-    for (const [k, v] of Object.entries(patch)) { if (v === null || v === undefined) delete next[k as keyof Clip]; else (next as Record<string, unknown>)[k] = v; }
-    return save({ clips: clips.map((c, i) => (i === index ? next : c)) });
+  const l = s.project.layout.clips.find((c) => c.id === id);
+  const node = clip.node ? s.project.nodes.find((n) => n.id === clip.node) : undefined;
+  const isVideo = l?.kind === "video";
+  const full = l?.full;
+  const update = (patch: Partial<Record<keyof Clip, unknown>>) => {
+    const next: Record<string, unknown> = { ...clip };
+    for (const [k, v] of Object.entries(patch)) { if (v === null || v === undefined || v === "") delete next[k]; else next[k] = v; }
+    return save({ clips: clips.map((c, i) => (i === index ? (next as unknown as Clip) : c)) });
   };
   const move = (dir: -1 | 1) => {
     const next = clips.slice();
     const [c] = next.splice(index, 1);
     next.splice(index + dir, 0, c!);
-    void save({ clips: next }).then(() => s.select({ kind: "clip", index: index + dir }));
+    void save({ clips: next.map((x, k) => (k === 0 && x.transition ? { ...x, transition: undefined } : x)) });
   };
+  const speed = clip.speed ?? 1;
   return (
     <div className="node-inspector">
-      <header className="insp-head cat-clip"><h2>Clip {index + 1} of {clips.length}</h2>
-        <button type="button" className="insp-id link" onClick={() => s.select({ kind: "node", id: clip.node })}>{clip.node}</button>
+      <header className="insp-head k-clip">
+        <h2>{clip.title || `Clip ${index + 1}`}</h2>
+        <span className="insp-id num">{index + 1} of {clips.length}{l ? `, ${secs(l.len)}` : ""}</span>
       </header>
+      {!clip.node && <p className="hint">This clip is empty. Its canvas is open above: pick what it should show there.</p>}
+      {node && <p className="hint">Shows the result of <button type="button" className="link-btn" onClick={() => s.select({ kind: "node", id: node.id })}>{node.title} ({node.id})</button>.</p>}
+      {node && isVideo && (
+        <p className="hint">
+          {node.gives.includes("audio") || node.output?.audio
+            ? "It plays its own sound, which moves with it. To show something else while it keeps talking, add that on the Overlay lane instead of cutting this clip."
+            : "This video is silent. Add a voiceover on the Sound lane, or music."}
+        </p>
+      )}
       <div className="fields">
+        <label className="field wide">
+          <span className="field-label">Name</span>
+          <input type="text" defaultValue={clip.title ?? ""} key={clip.title ?? ""} placeholder={`Clip ${index + 1}`}
+            onBlur={(e) => e.target.value !== (clip.title ?? "") && void update({ title: e.target.value.trim() || null })}
+            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+        </label>
         {isVideo ? (
           <>
-            <NumberField label="Start at" suffix="s" value={clip.in} min={0} step={0.1} onCommit={(v) => void update({ in: v ?? undefined })} />
+            <NumberField label="Start at" suffix="s" value={clip.in ?? 0} min={0} max={full} step={0.1} onCommit={(v) => void update({ in: v || null })} />
             <NumberField label="End at" suffix="s" value={clip.out ?? (full ? Number(full.toFixed(2)) : undefined)} min={0} max={full} step={0.1}
-              onCommit={(v) => void update({ out: v === null || (full && v >= full) ? undefined : v })} />
+              onCommit={(v) => void update({ out: v === null || (full && v >= full) ? null : v })} />
+            <Slider wide label="Speed" show={`${speed}×`} value={speed} min={0.25} max={4} step={0.25} onCommit={(v) => void update({ speed: v === 1 ? null : v })} />
+            {node && (node.gives.includes("audio") || node.output?.audio) && (
+              <Slider wide label="Its own sound" show={`${Math.round((clip.volume ?? 1) * 100)}%`} value={clip.volume ?? 1} min={0} max={2} step={0.05} onCommit={(v) => void update({ volume: v === 1 ? null : v })} />
+            )}
           </>
         ) : (
-          <NumberField label="Show for" suffix="s" value={clip.duration ?? 3} min={0.1} step={0.1} onCommit={(v) => void update({ duration: v ?? undefined })} />
+          <>
+            <NumberField label="Show for" suffix="s" value={clip.duration ?? 3} min={0.3} step={0.1} onCommit={(v) => void update({ duration: v })} />
+            {l?.kind === "image" && <SelectField label="Camera move" value={clip.motion} none="Still" options={[...MOTIONS]} labels={MOTION_NAMES} onChange={(v) => void update({ motion: v })} />}
+          </>
+        )}
+        {index > 0 && (
+          <>
+            <SelectField label="Comes in with" value={clip.transition?.type} none="A hard cut" options={[...TRANSITIONS]} labels={TRANSITION_NAMES}
+              onChange={(v) => void update({ transition: v ? { type: v, duration: clip.transition?.duration } : null })} />
+            {clip.transition && <NumberField label="Over" suffix="s" value={clip.transition.duration ?? 0.5} min={0.1} max={2} step={0.1}
+              onCommit={(v) => void update({ transition: { type: clip.transition!.type, ...(v ? { duration: v } : {}) } })} />}
+          </>
         )}
       </div>
       <div className="button-row">
         <button type="button" className="btn ghost small" disabled={index === 0} onClick={() => move(-1)}>Move earlier</button>
         <button type="button" className="btn ghost small" disabled={index === clips.length - 1} onClick={() => move(1)}>Move later</button>
-        <button type="button" className="btn ghost small danger" onClick={() => void save({ clips: clips.filter((_, i) => i !== index) }).then(() => s.select(null))}>Remove from timeline</button>
+        <button type="button" className="btn ghost small" onClick={() => void splitAtPlayhead(s)} title="Cut it in two at the playhead (S)">Split at playhead</button>
+        <button type="button" className="btn ghost small danger" onClick={() => void removeSelected(s)}>Delete clip</button>
+      </div>
+    </div>
+  );
+}
+
+function OverlayInspector({ id }: { id: string }) {
+  const s = useStudio();
+  const save = useTimelineSave();
+  const list = s.project.timeline.overlays ?? [];
+  const index = list.findIndex((o) => o.id === id);
+  const o = list[index];
+  if (!o) return <p className="hint">That overlay is no longer on the timeline.</p>;
+  const l = s.project.layout.overlays.find((x) => x.id === id);
+  const node = o.node ? s.project.nodes.find((n) => n.id === o.node) : undefined;
+  const isVideo = l?.kind === "video";
+  const full = l?.full;
+  const update = (patch: Partial<Record<keyof Overlay, unknown>>) => {
+    const next: Record<string, unknown> = { ...o };
+    for (const [k, v] of Object.entries(patch)) { if (v === null || v === undefined || v === "") delete next[k]; else next[k] = v; }
+    return save({ overlays: list.map((x, i) => (i === index ? (next as unknown as Overlay) : x)) });
+  };
+  const speed = o.speed ?? 1;
+  const hasSound = !!node && (node.gives.includes("audio") || !!node.output?.audio);
+  return (
+    <div className="node-inspector">
+      <header className="insp-head k-clip">
+        <h2>{o.title || `Overlay ${index + 1}`}</h2>
+        <span className="insp-id num">{l ? secs(l.len) : ""}</span>
+      </header>
+      <p className="hint">
+        Covers the main video from {secs(o.start)}{l ? ` to ${secs(o.start + l.len)}` : ""}. The main video's sound keeps playing under it.
+        {node ? <> Shows <button type="button" className="link-btn" onClick={() => s.select({ kind: "node", id: node.id })}>{node.title} ({node.id})</button>.</> : " It is empty: pick what it shows on its canvas above."}
+      </p>
+      <div className="fields">
+        <label className="field wide">
+          <span className="field-label">Name</span>
+          <input type="text" defaultValue={o.title ?? ""} key={o.title ?? ""} placeholder={`Overlay ${index + 1}`}
+            onBlur={(e) => e.target.value !== (o.title ?? "") && void update({ title: e.target.value.trim() || null })}
+            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+        </label>
+        <NumberField label="Appears at" suffix="s" value={o.start} min={0} step={0.1} onCommit={(v) => void update({ start: v ?? 0 })} />
+        {isVideo ? (
+          <>
+            <NumberField label="From second" suffix="s" value={o.in ?? 0} min={0} max={full} step={0.1} onCommit={(v) => void update({ in: v || null })} />
+            <NumberField label="To second" suffix="s" value={o.out ?? (full ? Number(full.toFixed(2)) : undefined)} min={0} max={full} step={0.1}
+              onCommit={(v) => void update({ out: v === null || (full && v >= full) ? null : v })} />
+            <Slider label="Speed" show={`${speed}×`} value={speed} min={0.25} max={4} step={0.25} onCommit={(v) => void update({ speed: v === 1 ? null : v })} />
+            {hasSound && <Slider wide label="Its own sound (off by default)" show={`${Math.round((o.volume ?? 0) * 100)}%`} value={o.volume ?? 0} min={0} max={2} step={0.05} onCommit={(v) => void update({ volume: v || null })} />}
+          </>
+        ) : (
+          <>
+            <NumberField label="Show for" suffix="s" value={o.duration ?? 3} min={0.3} step={0.1} onCommit={(v) => void update({ duration: v })} />
+            {l?.kind === "image" && <SelectField label="Camera move" value={o.motion} none="Still" options={[...MOTIONS]} labels={MOTION_NAMES} onChange={(v) => void update({ motion: v })} />}
+          </>
+        )}
+      </div>
+      <div className="button-row">
+        <button type="button" className="btn ghost small danger" onClick={() => void removeSelected(s)}>Delete overlay</button>
       </div>
     </div>
   );
@@ -395,14 +427,14 @@ const FONTS = ["Avenir Next", "Helvetica Neue", "SF Pro", "Arial Black", "Impact
 function TextStyleFields({ t, update }: { t: Partial<TextItem>; update(patch: Partial<Record<keyof TextItem, unknown>>): void }) {
   return (
     <>
-      <SelectField label="Position" value={t.position} options={["top", "center", "bottom"]} labels={{ top: "Top", center: "Center", bottom: "Bottom" }} onChange={(v) => update({ position: v })} />
+      <SelectField label="Where" value={t.position} none={false} options={["top", "center", "bottom"]} labels={{ top: "Top", center: "Middle", bottom: "Bottom" }} onChange={(v) => update({ position: v })} />
       <NumberField label="Size" value={t.size ?? 76} min={8} step={2} onCommit={(v) => update({ size: v })} />
-      <SelectField label="Font" value={t.font} options={FONTS} onChange={(v) => update({ font: v })} />
-      <SelectField label="Weight" value={t.weight} options={[400, 500, 600, 700, 800, 900]} onChange={(v) => update({ weight: v === null ? null : Number(v) })} />
-      <SelectField label="Align" value={t.align} options={["left", "center", "right"]} labels={{ left: "Left", center: "Center", right: "Right" }} onChange={(v) => update({ align: v })} />
+      <SelectField label="Font" value={t.font} none="Avenir Next" options={FONTS.slice(1)} onChange={(v) => update({ font: v })} />
+      <SelectField label="Weight" value={t.weight} none="Extra bold" options={[400, 500, 600, 700, 900]} labels={{ 400: "Regular", 500: "Medium", 600: "Semibold", 700: "Bold", 900: "Black" }} onChange={(v) => update({ weight: v === null ? null : Number(v) })} />
+      <SelectField label="Align" value={t.align} none="Centered" options={["left", "right"]} labels={{ left: "Left", right: "Right" }} onChange={(v) => update({ align: v })} />
       <label className="field"><span className="field-label">Color</span><input type="color" value={t.color ?? "#ffffff"} onChange={(e) => update({ color: e.target.value })} /></label>
       <label className="field check"><input type="checkbox" checked={t.stroke !== "none"} onChange={(e) => update({ stroke: e.target.checked ? null : "none" })} /><span>Outline</span></label>
-      <label className="field check"><input type="checkbox" checked={!!t.box} onChange={(e) => update({ box: e.target.checked ? "#000000b3" : null, stroke: e.target.checked ? "none" : null })} /><span>Background box</span></label>
+      <label className="field check"><input type="checkbox" checked={!!t.box} onChange={(e) => update({ box: e.target.checked ? "#000000b3" : null, stroke: e.target.checked ? "none" : null })} /><span>Dark box behind</span></label>
     </>
   );
 }
@@ -420,49 +452,58 @@ function TextInspector({ index }: { index: number }) {
   };
   return (
     <div className="node-inspector">
-      <header className="insp-head cat-text"><h2>Text {index + 1}</h2></header>
+      <header className="insp-head k-text"><h2>Text on screen</h2><span className="insp-id num">{secs(t.end - t.start)}</span></header>
       <div className="fields">
         <TextAreaField label="Text" value={t.text} rows={3} onCommit={(v) => v.trim() && void update({ text: v })} />
-        <NumberField label="From" suffix="s" value={t.start} min={0} step={0.1} onCommit={(v) => void update({ start: v ?? 0 })} />
-        <NumberField label="To" suffix="s" value={t.end} min={0.1} step={0.1} onCommit={(v) => v !== null && void update({ end: v })} />
+        <NumberField label="Appears at" suffix="s" value={t.start} min={0} step={0.1} onCommit={(v) => void update({ start: v ?? 0 })} />
+        <NumberField label="Gone at" suffix="s" value={t.end} min={0.1} step={0.1} onCommit={(v) => v !== null && void update({ end: v })} />
         <TextStyleFields t={t} update={(patch) => void update(patch)} />
       </div>
       <div className="button-row">
-        <button type="button" className="btn ghost small danger" onClick={() => void save({ texts: texts.filter((_, i) => i !== index) }).then(() => s.select(null))}>Remove text</button>
+        <button type="button" className="btn ghost small danger" onClick={() => void removeSelected(s)}>Delete text</button>
       </div>
     </div>
   );
 }
 
-function SoundInspector({ index }: { index: number }) {
+function SoundInspector({ id }: { id: string }) {
   const s = useStudio();
   const save = useTimelineSave();
   const sounds = s.project.timeline.audio ?? [];
-  const sound = sounds[index];
+  const sound = sounds.find((a) => a.id === id);
   if (!sound) return <p className="hint">That sound is no longer on the timeline.</p>;
-  const full = s.project.nodes.find((n) => n.id === sound.node)?.output?.duration;
+  const node = s.project.nodes.find((n) => n.id === sound.node);
+  const full = node?.output?.duration;
   const update = (patch: Partial<Record<keyof Sound, number | null>>) => {
     const next: Record<string, unknown> = { ...sound };
     for (const [k, v] of Object.entries(patch)) { if (v === null || v === undefined) delete next[k]; else next[k] = v; }
-    return save({ audio: sounds.map((x, i) => (i === index ? (next as unknown as Sound) : x)) });
+    return save({ audio: sounds.map((x) => (x.id === id ? (next as unknown as Sound) : x)) });
   };
   return (
     <div className="node-inspector">
-      <header className="insp-head cat-sound"><h2>Sound {index + 1} of {sounds.length}</h2>
-        <button type="button" className="insp-id link" onClick={() => s.select({ kind: "node", id: sound.node })}>{sound.node}</button>
+      <header className="insp-head k-audio"><h2>{soundLabel(s.project, sound)}</h2>
+        <button type="button" className="insp-id link" onClick={() => s.select({ kind: "node", id: sound.node })}>{node?.title ?? sound.node}</button>
       </header>
+      <p className="hint">
+        A separate sound. It starts at {secs(sound.start)} and plays whatever picture is on screen; moving clips does not move it.
+      </p>
+      {(() => {
+        const twin = s.project.timeline.clips.find((c) => c.node === sound.node && (c.volume ?? 1) > 0);
+        return twin ? (
+          <p className="field-error">
+            {twin.title ?? "A clip"} on the Video lane shows the same node and already plays this sound. You will hear it twice: delete this, or turn that clip's own sound off.
+          </p>
+        ) : null;
+      })()}
       <div className="fields">
         <NumberField label="Starts at" suffix="s" value={sound.start} min={0} step={0.1} onCommit={(v) => void update({ start: v ?? 0 })} />
-        <label className="field">
-          <span className="field-label">Volume <span className="num">{Math.round((sound.volume ?? 1) * 100)}%</span></span>
-          <input type="range" min={0} max={2} step={0.05} defaultValue={sound.volume ?? 1} onPointerUp={(e) => void update({ volume: Number((e.target as HTMLInputElement).value) })} onKeyUp={(e) => void update({ volume: Number((e.target as HTMLInputElement).value) })} />
-        </label>
+        <Slider label="Volume" show={`${Math.round((sound.volume ?? 1) * 100)}%`} value={sound.volume ?? 1} min={0} max={2} step={0.05} onCommit={(v) => void update({ volume: v })} />
         <NumberField label="Skip the first" suffix="s" value={sound.in} min={0} max={full} step={0.1} onCommit={(v) => void update({ in: v || null })} />
         <NumberField label="Stop at" suffix="s" value={sound.out ?? (full ? Number(full.toFixed(2)) : undefined)} min={0} max={full} step={0.1}
           onCommit={(v) => void update({ out: v === null || (full && v >= full) ? null : v })} />
       </div>
       <div className="button-row">
-        <button type="button" className="btn ghost small danger" onClick={() => void save({ audio: sounds.filter((_, i) => i !== index) }).then(() => s.select(null))}>Remove from timeline</button>
+        <button type="button" className="btn ghost small danger" onClick={() => void removeSelected(s)}>Delete sound</button>
       </div>
     </div>
   );
@@ -477,11 +518,10 @@ function MusicInspector() {
   // one list for both sources: generated music nodes first, then uploaded files
   const options = [...nodes.map((n) => `node:${n.id}`), ...files.map((a) => `file:${a.path}`)];
   const labels = Object.fromEntries([
-    ...nodes.map((n) => [`node:${n.id}`, `${n.id} (${n.status === "ready" ? "generated" : "not generated yet"})`]),
+    ...nodes.map((n) => [`node:${n.id}`, `${n.title} (${n.id}${n.status === "ready" ? "" : ", not made yet"})`]),
     ...files.map((a) => [`file:${a.path}`, a.path.replace("assets/", "")]),
   ]);
   const current = m?.node ? `node:${m.node}` : m?.path ? `file:${m.path}` : undefined;
-  const hasVoice = (s.project.timeline.audio ?? []).length > 0;
   const update = (patch: Record<string, unknown>) => {
     const next: Record<string, unknown> = { ...(m ?? {}) };
     for (const [k, v] of Object.entries(patch)) { if (v === null || v === undefined) delete next[k]; else next[k] = v; }
@@ -489,32 +529,20 @@ function MusicInspector() {
   };
   return (
     <div className="node-inspector">
-      <header className="insp-head cat-music"><h2>Music</h2>
+      <header className="insp-head k-audio"><h2>Music</h2>
         {m?.node && <button type="button" className="insp-id link" onClick={() => s.select({ kind: "node", id: m.node! })}>{m.node}</button>}
       </header>
       <div className="fields">
-        <label className="field wide">
-          <span className="field-label">Track</span>
-          <select value={current ?? ""} onChange={(e) => {
-            const v = e.target.value;
-            void update(v.startsWith("node:") ? { node: v.slice(5), path: null } : { path: v.slice(5), node: null });
-          }}>
-            {!current && <option value="">Choose a track</option>}
-            {options.map((o) => <option key={o} value={o}>{labels[o]}</option>)}
-          </select>
-        </label>
-        {!options.length && <p className="hint field wide">Add a Generate music node, or upload an audio file in Your media.</p>}
+        <SelectField wide label="Track" value={current} none="Choose a track" options={options} labels={labels}
+          onChange={(v) => v && void update(v.startsWith("node:") ? { node: v.slice(5), path: null } : { path: v.slice(5), node: null })} />
         {m && (
           <>
-            <label className="field wide">
-              <span className="field-label">Volume <span className="num">{Math.round((m.volume ?? 0.8) * 100)}%</span></span>
-              <input type="range" min={0} max={2} step={0.05} defaultValue={m.volume ?? 0.8} onPointerUp={(e) => void update({ volume: Number((e.target as HTMLInputElement).value) })} onKeyUp={(e) => void update({ volume: Number((e.target as HTMLInputElement).value) })} />
-            </label>
-            <label className="field check wide" title={hasVoice ? undefined : "Takes effect once there is a clip on the Sound track"}>
+            <Slider wide label="Volume" show={`${Math.round((m.volume ?? 0.8) * 100)}%`} value={m.volume ?? 0.8} min={0} max={2} step={0.05} onCommit={(v) => void update({ volume: v })} />
+            <label className="field check wide">
               <input type="checkbox" checked={m.duck ?? true} onChange={(e) => void update({ duck: e.target.checked ? null : false })} />
-              <span>Turn the music down while the Sound track plays</span>
+              <span>Turn the music down while someone is talking (a clip's own sound, or the Sound lane)</span>
             </label>
-            <NumberField label="Start song at" suffix="s" value={m.offset} min={0} step={0.5} onCommit={(v) => void update({ offset: v })} />
+            <NumberField label="Start the song at" suffix="s" value={m.offset} min={0} step={0.5} onCommit={(v) => void update({ offset: v })} />
             <NumberField label="Fade in" suffix="s" value={m.fadeIn ?? 0.3} min={0} step={0.1} onCommit={(v) => void update({ fadeIn: v })} />
             <NumberField label="Fade out" suffix="s" value={m.fadeOut ?? 1} min={0} step={0.1} onCommit={(v) => void update({ fadeOut: v })} />
           </>
@@ -522,7 +550,7 @@ function MusicInspector() {
       </div>
       {m && (
         <div className="button-row">
-          <button type="button" className="btn ghost small danger" onClick={() => void save({ music: null }).then(() => s.select(null))}>Remove music</button>
+          <button type="button" className="btn ghost small danger" onClick={() => void removeSelected(s)}>Remove music</button>
         </div>
       )}
     </div>

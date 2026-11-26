@@ -1,0 +1,259 @@
+{
+  "id": "umbrella-man",
+  "title": "Umbrella man in New York",
+  "description": "A 14-second painterly animation in four shots: a man walks through rainy Manhattan and shares his red umbrella with the people he meets. One character sheet keeps him the same in every shot.",
+  "cost": "about $0.60",
+  "inputs": [],
+  "fields": [
+    {
+      "id": "character",
+      "label": "The man",
+      "default": "a tall, gentle man in his fifties with a short grey beard, wearing a long charcoal wool coat and a flat cap"
+    },
+    {
+      "id": "style",
+      "label": "Art style",
+      "default": "Hand-painted gouache animation with visible brush texture, a muted blue-grey palette with the red umbrella as the only saturated colour, soft film grain.",
+      "multiline": true
+    },
+    {
+      "id": "closing_text",
+      "label": "Closing line",
+      "default": "Be someone's umbrella."
+    }
+  ],
+  "project": {
+    "format": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30
+    },
+    "graph": {
+      "nodes": {
+        "character": {
+          "type": "image.generate",
+          "params": {
+            "model": "bytedance-seed/seedream-5-0-flash",
+            "prompt": "A character design sheet on a plain off-white background: {{character}}, standing full body, holding a large open red umbrella. A front view and a three-quarter view side by side, the same person in both. {{style}}",
+            "aspect_ratio": "3:4"
+          },
+          "inputs": {}
+        },
+        "walk_still": {
+          "type": "image.generate",
+          "params": {
+            "model": "bytedance-seed/seedream-5-0-flash",
+            "prompt": "The man from the reference image walks toward us down a rain-soaked Manhattan avenue at dusk, his red umbrella open above him. Yellow cabs, steam rising from a manhole, glowing shop windows reflected in the wet street, brownstones and fire escapes on both sides. Wide shot from a low angle, he is small in the frame. {{style}}",
+            "aspect_ratio": "9:16"
+          },
+          "inputs": {
+            "ref1": "character"
+          },
+          "scene": "walk"
+        },
+        "walk": {
+          "type": "video.generate",
+          "params": {
+            "model": "google/veo-3.1-lite",
+            "prompt": "He walks steadily toward the camera through the rain, coat swaying, the umbrella bobbing slightly. Rain streaks down, cab headlights slide past, reflections ripple on the pavement. Slow dolly backward, keeping him centered.",
+            "duration": 4,
+            "resolution": "720p",
+            "aspect_ratio": "9:16",
+            "generate_audio": false
+          },
+          "inputs": {
+            "firstFrame": "walk_still"
+          },
+          "scene": "walk"
+        },
+        "crosswalk_still": {
+          "type": "image.generate",
+          "params": {
+            "model": "bytedance-seed/seedream-5-0-flash",
+            "prompt": "At a crosswalk, the man from the reference image holds his red umbrella over a small elderly woman carrying grocery bags, leaving his own shoulder out in the rain. She looks up at him, surprised and smiling. Medium shot, a red traffic light glowing behind them, rain all around. {{style}}",
+            "aspect_ratio": "9:16"
+          },
+          "inputs": {
+            "ref1": "character"
+          },
+          "scene": "crosswalk"
+        },
+        "crosswalk": {
+          "type": "video.generate",
+          "params": {
+            "model": "google/veo-3.1-lite",
+            "prompt": "He tilts the umbrella further over her; she looks up and breaks into a smile. Rain keeps falling around them and the signal changes to walk. Gentle push-in.",
+            "duration": 4,
+            "resolution": "720p",
+            "aspect_ratio": "9:16",
+            "generate_audio": false
+          },
+          "inputs": {
+            "firstFrame": "crosswalk_still"
+          },
+          "scene": "crosswalk"
+        },
+        "musician_still": {
+          "type": "image.generate",
+          "params": {
+            "model": "bytedance-seed/seedream-5-0-flash",
+            "prompt": "At the top of a subway entrance, the man from the reference image shelters a young street saxophonist and his open instrument case under the red umbrella. The musician keeps playing with his eyes closed, grinning. Medium-wide shot, a neon deli sign reflected on the wet steps. {{style}}",
+            "aspect_ratio": "9:16"
+          },
+          "inputs": {
+            "ref1": "character"
+          },
+          "scene": "musician"
+        },
+        "musician": {
+          "type": "video.generate",
+          "params": {
+            "model": "google/veo-3.1-lite",
+            "prompt": "The saxophonist sways as he plays; the man nods along to the rhythm, holding the umbrella steady above him. Rain drips from the umbrella's edge. Slow arc to the right.",
+            "duration": 4,
+            "resolution": "720p",
+            "aspect_ratio": "9:16",
+            "generate_audio": false
+          },
+          "inputs": {
+            "firstFrame": "musician_still"
+          },
+          "scene": "musician"
+        },
+        "sunrise_still": {
+          "type": "image.generate",
+          "params": {
+            "model": "bytedance-seed/seedream-5-0-flash",
+            "prompt": "The rain has stopped. Seen from behind, the man from the reference image stands on a wet Manhattan avenue with his red umbrella closed in his hand, as golden light breaks between the skyscrapers and floods the street. A few small figures in the distance wave to him. Wide shot, long shadows, hopeful. {{style}}",
+            "aspect_ratio": "9:16"
+          },
+          "inputs": {
+            "ref1": "character"
+          },
+          "scene": "sunrise"
+        },
+        "sunrise": {
+          "type": "video.generate",
+          "params": {
+            "model": "google/veo-3.1-lite",
+            "prompt": "He tucks the folded umbrella under his arm and walks away down the glowing avenue. Sunlight spreads across the wet street and a few pigeons take off. Slow crane up.",
+            "duration": 4,
+            "resolution": "720p",
+            "aspect_ratio": "9:16",
+            "generate_audio": false
+          },
+          "inputs": {
+            "firstFrame": "sunrise_still"
+          },
+          "scene": "sunrise"
+        },
+        "music": {
+          "type": "audio.music",
+          "params": {
+            "model": "google/lyria-3-clip-preview",
+            "prompt": "A tender, slightly melancholic jazz waltz for solo piano with soft brushed drums and upright bass, around 80 bpm. Warm and nostalgic, like rain on a window, building gently to a hopeful final chord. Instrumental, no vocals."
+          },
+          "inputs": {},
+          "scene": "music"
+        }
+      }
+    },
+    "timeline": {
+      "clips": [
+        {
+          "id": "walk",
+          "title": "The walk",
+          "node": "walk"
+        },
+        {
+          "id": "crosswalk",
+          "title": "At the crosswalk",
+          "node": "crosswalk",
+          "transition": {
+            "type": "crossfade",
+            "duration": 0.5
+          }
+        },
+        {
+          "id": "musician",
+          "title": "The street musician",
+          "node": "musician",
+          "transition": {
+            "type": "crossfade",
+            "duration": 0.5
+          }
+        },
+        {
+          "id": "sunrise",
+          "title": "The rain stops",
+          "node": "sunrise",
+          "transition": {
+            "type": "crossfade",
+            "duration": 0.5
+          }
+        }
+      ],
+      "texts": [
+        {
+          "text": "{{closing_text}}",
+          "start": 11.6,
+          "end": 14.3,
+          "size": 84,
+          "font": "Georgia",
+          "weight": 700,
+          "fade": 0.5,
+          "y": 0.2
+        }
+      ],
+      "music": {
+        "node": "music",
+        "volume": 0.8,
+        "fadeOut": 1.5
+      }
+    },
+    "ui": {
+      "positions": {
+        "character": {
+          "x": 0,
+          "y": 820
+        },
+        "walk_still": {
+          "x": 360,
+          "y": 0
+        },
+        "walk": {
+          "x": 720,
+          "y": 0
+        },
+        "crosswalk_still": {
+          "x": 360,
+          "y": 620
+        },
+        "crosswalk": {
+          "x": 720,
+          "y": 620
+        },
+        "musician_still": {
+          "x": 360,
+          "y": 1240
+        },
+        "musician": {
+          "x": 720,
+          "y": 1240
+        },
+        "sunrise_still": {
+          "x": 360,
+          "y": 1860
+        },
+        "sunrise": {
+          "x": 720,
+          "y": 1860
+        },
+        "music": {
+          "x": 360,
+          "y": 2480
+        }
+      }
+    }
+  }
+}

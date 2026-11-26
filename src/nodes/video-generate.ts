@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { exec } from "../core/ffmpeg.ts";
 import type { Media, NodeDef } from "../core/types.ts";
 import { fileToDataUrl, pricePerSecond, videoModel } from "../providers/openrouter.ts";
 import { runVideoJob } from "./video-job.ts";
@@ -12,6 +13,7 @@ const Params = z.object({
   size: z.string().optional().describe('exact "WIDTHxHEIGHT" alternative to resolution + aspect_ratio'),
   seed: z.number().int().optional(),
   generate_audio: z.boolean().optional().describe("only for models that support audio; costs more"),
+  fit_frames: z.boolean().optional().describe("crop the start/end image to aspect_ratio before sending it (default true), so any image works"),
   take: z.number().int().optional().describe("not sent to the model; bump to get a new variation with otherwise identical settings"),
 }).strict();
 
@@ -32,7 +34,10 @@ function check<T>(label: string, value: T | undefined, allowed: T[] | null | und
  */
 export const videoGenerate: NodeDef<VideoGenerateParams> = {
   type: "video.generate",
-  title: "Generate video",
+  title: "Text → Video",
+  titleFor: (inputs) => (inputs.firstFrame || inputs.lastFrame ? "Image → Video" : "Text → Video"),
+  group: "video",
+  hint: "A clip from your description, or a still image brought to life. Can include sound and speech.",
   description:
     "Text → video, or image (+ text) → video when firstFrame (and optionally lastFrame) is connected. " +
     "The first frame should already have the target aspect ratio (use media.fit). Turn on generate_audio for " +
@@ -46,9 +51,11 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
   output: () => "video",
   sound: (p) => !!p.generate_audio,
   inputs: {
-    firstFrame: { kind: "image", optional: true, description: "video starts on this image" },
-    lastFrame: { kind: "image", optional: true, description: "video ends on this image (if the model supports it)" },
-    ...Object.fromEntries(REFS.map((r) => [r, { kind: "image" as const, optional: true, description: "reference image for subject or style" }])),
+    firstFrame: { kind: "image", optional: true, label: "Start image", description: "video starts on this image" },
+    lastFrame: { kind: "image", optional: true, more: true, label: "End image", description: "video ends on this image (if the model supports it)" },
+    ...Object.fromEntries(REFS.map((r, i) => [r, {
+      kind: "image" as const, optional: true, more: true, label: `Reference ${i + 1}`, description: "reference image for subject or style",
+    }])),
   },
   params: Params,
 
@@ -77,13 +84,24 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
         const img: Media | undefined = inputs[input];
         if (!img) continue;
         if (!m.supported_frame_images?.includes(frameType)) throw new Error(`${m.id} does not support ${frameType}`);
+        let path = img.path;
         if (p.aspect_ratio) {
           const [aw, ah] = p.aspect_ratio.split(":").map(Number) as [number, number];
-          if (Math.abs(img.width / img.height - aw / ah) > 0.01) {
-            ctx.log(`warning: ${input} is ${img.width}x${img.height}, not ${p.aspect_ratio}; the model may crop or distort it`);
+          if (aw && ah && Math.abs(img.width / img.height - aw / ah) > 0.01) {
+            if (p.fit_frames === false) {
+              ctx.log(`warning: ${input} is ${img.width}x${img.height}, not ${p.aspect_ratio}; the model may crop or distort it`);
+            } else {
+              // cut the middle out at the target shape, so any image can start a clip of any shape
+              const wide = img.width / img.height > aw / ah;
+              const w = Math.floor((wide ? img.height * aw / ah : img.width) / 2) * 2;
+              const h = Math.floor((wide ? img.height : img.width * ah / aw) / 2) * 2;
+              path = ctx.tmpPath("png");
+              await exec(["ffmpeg", "-v", "error", "-y", "-i", img.path, "-vf", `crop=${w}:${h}`, "-frames:v", "1", "-update", "1", path]);
+              ctx.log(`${input} cropped from ${img.width}x${img.height} to ${w}x${h} (${p.aspect_ratio})`);
+            }
           }
         }
-        frames.push({ type: "image_url", image_url: { url: await fileToDataUrl(img.path) }, frame_type: frameType });
+        frames.push({ type: "image_url", image_url: { url: await fileToDataUrl(path) }, frame_type: frameType });
       }
       const refs = REFS.map((r) => inputs[r]).filter((x): x is Media => !!x);
       if (!p.prompt && !frames.length) throw new Error("video.generate needs a prompt or a frame image");

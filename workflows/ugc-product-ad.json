@@ -1,0 +1,232 @@
+{
+  "id": "ugc-product-ad",
+  "title": "UGC product ad",
+  "description": "An 11-second vertical ad in the style of a real customer's phone video, from one product photo. A creator talks to the camera about the product, and two close-ups of it are laid over the talking clip while the voice keeps going.",
+  "cost": "about $0.90",
+  "inputs": [
+    {
+      "id": "product",
+      "label": "Product photo",
+      "kind": "image",
+      "node": "product",
+      "hint": "A clear photo of the product on its own, label visible."
+    }
+  ],
+  "fields": [
+    {
+      "id": "product_name",
+      "label": "Product name",
+      "default": "Glow Drops"
+    },
+    {
+      "id": "benefit",
+      "label": "What it did for them",
+      "default": "my skin has never looked this awake",
+      "hint": "Finishes the sentence “I've been using it for two weeks and…”"
+    },
+    {
+      "id": "creator",
+      "label": "Who is talking",
+      "default": "a woman in her late twenties with wavy brown hair, wearing an oversized grey hoodie",
+      "hint": "Pick a matching voice on the Talking photo node if you change this."
+    },
+    {
+      "id": "hook_text",
+      "label": "Text on screen at the start",
+      "default": "I was NOT ready for this 👀"
+    }
+  ],
+  "project": {
+    "format": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30
+    },
+    "graph": {
+      "nodes": {
+        "product": {
+          "type": "media.load",
+          "params": {
+            "path": "",
+            "expects": "image",
+            "label": "Product photo"
+          },
+          "inputs": {}
+        },
+        "creator": {
+          "type": "image.generate",
+          "params": {
+            "model": "bytedance-seed/seedream-5-0-flash",
+            "prompt": "A casual selfie-style phone photo of {{creator}}, sitting in a bright, lived-in bedroom, holding the product from the reference image up beside their face with the label facing the camera. They look straight into the lens, mid-sentence, with a surprised and friendly expression. Shot on a phone front camera at arm's length, soft window light, slightly imperfect framing, real skin texture, nothing retouched. Head and shoulders, eyes in the upper third of the frame. Keep the product exactly as it looks in the reference image.",
+            "aspect_ratio": "9:16"
+          },
+          "inputs": {
+            "ref1": "product"
+          },
+          "scene": "talk"
+        },
+        "talk": {
+          "type": "video.avatar",
+          "params": {
+            "model": "heygen/avatar-iv",
+            "script": "Okay, I did not expect this to actually work. I've been using {{product_name}} for two weeks and {{benefit}}. If you've been on the fence, just try it. The link is right below.",
+            "voice": "Cassidy (English, female)",
+            "resolution": "720p",
+            "aspect_ratio": "9:16",
+            "motion_prompt": "talks casually to the camera like a friend, small head movements, raises the product slightly when naming it"
+          },
+          "inputs": {
+            "photo": "creator"
+          },
+          "scene": "talk"
+        },
+        "closeup_still": {
+          "type": "image.generate",
+          "params": {
+            "model": "bytedance-seed/seedream-5-0-flash",
+            "prompt": "A close-up phone photo of a hand holding the product from the reference image above a bathroom shelf at home. The label is sharp, readable and unchanged. Soft morning light from a window, shallow depth of field, a towel and a mirror softly out of focus behind. It looks like a real customer's photo, not a studio shot.",
+            "aspect_ratio": "9:16"
+          },
+          "inputs": {
+            "ref1": "product"
+          },
+          "scene": "closeup"
+        },
+        "closeup": {
+          "type": "video.generate",
+          "params": {
+            "model": "google/veo-3.1-lite",
+            "prompt": "Handheld phone footage. The hand slowly turns the product to show the label, then tilts it toward the camera. Slight natural camera shake, the focus stays on the product. No text, no cuts.",
+            "duration": 4,
+            "resolution": "720p",
+            "aspect_ratio": "9:16",
+            "generate_audio": false
+          },
+          "inputs": {
+            "firstFrame": "closeup_still"
+          },
+          "scene": "closeup"
+        },
+        "inuse_still": {
+          "type": "image.generate",
+          "params": {
+            "model": "bytedance-seed/seedream-5-0-flash",
+            "prompt": "A candid phone photo of {{creator}} at home in the morning, using the product from the reference image as part of their routine, the product clearly visible in their hand. Warm natural light, unposed, shot from a low angle as if the phone is propped on a counter. Keep the product exactly as it looks in the reference image.",
+            "aspect_ratio": "9:16"
+          },
+          "inputs": {
+            "ref1": "product"
+          },
+          "scene": "inuse"
+        },
+        "inuse": {
+          "type": "video.generate",
+          "params": {
+            "model": "google/veo-3.1-lite",
+            "prompt": "Candid handheld phone footage. They use the product in one easy motion, then glance at the camera with a small smile. Gentle camera sway, natural light, no cuts.",
+            "duration": 4,
+            "resolution": "720p",
+            "aspect_ratio": "9:16",
+            "generate_audio": false
+          },
+          "inputs": {
+            "firstFrame": "inuse_still"
+          },
+          "scene": "inuse"
+        },
+        "music": {
+          "type": "audio.music",
+          "params": {
+            "model": "google/lyria-3-clip-preview",
+            "prompt": "A light, upbeat acoustic pop bed with warm guitar, soft claps and a bouncy bass line, around 105 bpm. Feel-good and unobtrusive, it stays in the background under a voice. Instrumental, no vocals."
+          },
+          "inputs": {},
+          "scene": "music"
+        }
+      }
+    },
+    "timeline": {
+      "clips": [
+        {
+          "id": "talk",
+          "title": "Creator talking",
+          "node": "talk"
+        }
+      ],
+      "texts": [
+        {
+          "text": "{{hook_text}}",
+          "start": 0.2,
+          "end": 3.1,
+          "position": "top"
+        },
+        {
+          "text": "{{product_name}}\nLink below ↓",
+          "start": 7.6,
+          "end": 12,
+          "position": "bottom",
+          "size": 64,
+          "box": "#000000b3",
+          "stroke": "none"
+        }
+      ],
+      "music": {
+        "node": "music",
+        "volume": 0.3
+      },
+      "overlays": [
+        {
+          "id": "closeup",
+          "title": "Product close-up",
+          "node": "closeup",
+          "start": 3.3,
+          "out": 2.05
+        },
+        {
+          "id": "inuse",
+          "title": "In use",
+          "node": "inuse",
+          "start": 5.35,
+          "in": 1.6,
+          "out": 3.65
+        }
+      ]
+    },
+    "ui": {
+      "positions": {
+        "product": {
+          "x": 0,
+          "y": 120
+        },
+        "creator": {
+          "x": 360,
+          "y": 0
+        },
+        "talk": {
+          "x": 720,
+          "y": 0
+        },
+        "closeup_still": {
+          "x": 360,
+          "y": 620
+        },
+        "closeup": {
+          "x": 720,
+          "y": 620
+        },
+        "inuse_still": {
+          "x": 360,
+          "y": 1240
+        },
+        "inuse": {
+          "x": 720,
+          "y": 1240
+        },
+        "music": {
+          "x": 360,
+          "y": 1860
+        }
+      }
+    }
+  }
+}

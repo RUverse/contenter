@@ -1,26 +1,40 @@
-import { constants, copyFile, mkdir, readdir, rm } from "node:fs/promises";
+import { constants, copyFile, cp, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { Engine, canonical, sha, type NodeStatus, type Plan } from "./core/engine.ts";
 import { describe, kindFromPath, probe } from "./core/ffmpeg.ts";
-import { spentToday } from "./core/ledger.ts";
+import { recordSpend, spentToday } from "./core/ledger.ts";
 import { contactSheet } from "./core/preview.ts";
 import {
-  FormatSchema, NODE_ID, TimelineSchema, listProjects, loadProject, projectDir, saveProject,
-  type Project, type Timeline,
+  FormatSchema, MUSIC_SCENE, NODE_ID, TimelineSchema, historyDepth, listProjects, loadProject, projectDir, projectExists,
+  redoProject, saveProject, slugify, undoProject,
+  type Clip, type Overlay, type Project,
 } from "./core/project.ts";
-import { renderTimeline, resolveClips, resolveSounds } from "./core/render.ts";
+import { renderTimeline, resolveClips, resolveOverlays, resolveSounds, totalLength } from "./core/render.ts";
+import { instantiate, listWorkflows, loadWorkflow, saveWorkflow } from "./core/workflows.ts";
 import {
   ShotSchema, StoryboardSchema, planKey, viewStoryboard, type NodeFacts, type Review, type Storyboard, type StoryboardView,
 } from "./core/storyboard.ts";
 import { fontExists } from "./core/text.ts";
-import type { DataKind, Media, MediaKind } from "./core/types.ts";
+import type { DataKind, GraphNode, Media, MediaKind } from "./core/types.ts";
 import { registry } from "./nodes/index.ts";
 import {
-  imageModels, imagePrice, musicModels, musicPrice, pricePerSecond, speechModels, speechPrice, videoModels,
+  chat, imageModels, imagePrice, musicModels, musicPrice, pricePerSecond, speechModels, speechPrice, videoModels,
 } from "./providers/openrouter.ts";
 
-const ConfigSchema = z.object({ dailyBudgetUsd: z.number().min(0).default(5) });
+const ConfigSchema = z.object({
+  dailyBudgetUsd: z.number().min(0).default(5),
+  /** Text model that polishes prompts ("Improve prompt" in the editor). */
+  promptModel: z.string().default("anthropic/claude-haiku-5.5"),
+});
+
+/** What a good prompt looks like for each kind of node, for the prompt helper. */
+const PROMPT_GUIDE: Record<string, string> = {
+  "image.generate": "an image model. Describe one frame: subject, what they are doing, setting, framing and lens, light, colour, style. If reference images are connected, say how to use them (\"the product from the reference image\").",
+  "video.generate": "a video model. Describe what happens over a few seconds: the action, how the subject moves, how the camera moves, the mood. When a start image is connected, do not re-describe what is in it; describe only the motion. Words to be spoken go in quotes.",
+  "audio.music": "a music model. Give genre, mood, tempo, instruments and how it develops. Say \"instrumental, no vocals\" unless singing was asked for.",
+};
+
 
 export interface OutputInfo {
   file: string;
@@ -39,6 +53,25 @@ export interface Signature {
 }
 
 const KIND_ORDER: DataKind[] = ["image", "video", "audio", "text"];
+
+/** A timeline as it is sent in: ids on clips and sounds are optional and get assigned. */
+export type TimelinePatch = Partial<z.input<typeof TimelineSchema>>;
+
+/** The canvas a clip opens: the one its node lives on, or the clip's own (still empty) one. */
+function sceneOfClip(p: Project, c: Clip | Overlay): string {
+  return (c.node && p.graph.nodes[c.node]?.scene) || c.id;
+}
+
+/** Everything on the timeline that shows a picture and has a canvas: the main clips and the overlays. */
+const pictures = (p: Project): (Clip | Overlay)[] => [...p.timeline.clips, ...(p.timeline.overlays ?? [])];
+
+/** How long a clip will be before it exists, from the node's settings. */
+function plannedSeconds(n: GraphNode | undefined): number {
+  if (!n) return 3;
+  if (typeof n.params?.duration === "number" && n.params.duration > 0) return n.params.duration;
+  if (n.type === "video.avatar") return Math.max(2, String(n.params?.script ?? "").trim().split(/\s+/).filter(Boolean).length / 2.5);
+  return 4;
+}
 
 export interface RunState {
   id: string;
@@ -153,12 +186,17 @@ export class Studio {
         type: d.type,
         title: d.title,
         category: d.category,
+        group: d.group,
+        hint: d.hint,
         paid: !!d.paid,
         description: d.description,
         takes: d.io.takes,
         gives: d.io.gives,
         inputs: Object.fromEntries(Object.entries(d.inputs).map(([k, s]) =>
-          [k, { kind: s.kind, optional: !!s.optional, ...(s.description ? { description: s.description } : {}) }])),
+          [k, {
+            kind: s.kind, optional: !!s.optional, label: s.label ?? k, more: !!s.more,
+            ...(s.description ? { description: s.description } : {}),
+          }])),
         params,
       };
     });
@@ -275,18 +313,133 @@ export class Studio {
     return listProjects(this.root);
   }
 
-  async createProject(name: string, format: Partial<z.infer<typeof FormatSchema>> = {}) {
-    if (await Bun.file(join(projectDir(this.root, name), "project.json")).exists()) {
-      throw new Error(`project "${name}" already exists`);
-    }
+  /** A free folder name for a new project called `title`. */
+  private async freeName(title: string): Promise<string> {
+    const base = slugify(title);
+    let name = base;
+    for (let i = 2; await projectExists(this.root, name); i++) name = `${base}-${i}`;
+    return name;
+  }
+
+  async createProject(name: string, format: Partial<z.infer<typeof FormatSchema>> = {}, title?: string) {
+    if (await projectExists(this.root, name)) throw new Error(`project "${name}" already exists`);
     const project: Project = {
       name,
+      ...(title?.trim() ? { title: title.trim() } : {}),
       format: FormatSchema.parse({ width: 1080, height: 1920, fps: 30, ...format }),
       graph: { nodes: {} },
       timeline: { clips: [], texts: [] },
     };
     await saveProject(this.root, project);
     return project;
+  }
+
+  /** New project from what the user typed: the folder name is worked out from the title. */
+  async createProjectTitled(title: string, opts: {
+    format?: Partial<z.infer<typeof FormatSchema>>; workflow?: string;
+    inputs?: Record<string, string>; fields?: Record<string, string>;
+  } = {}) {
+    if (!title.trim()) throw new Error("Give the project a name.");
+    const name = await this.freeName(title);
+    if (!opts.workflow) return this.createProject(name, opts.format, title);
+    return this.createFromWorkflow(name, opts.workflow, { title, inputs: opts.inputs, fields: opts.fields });
+  }
+
+  // ------------------------------------------------------------ workflows
+
+  async workflows() {
+    return (await listWorkflows(this.root)).map((w) => ({
+      id: w.id, title: w.title, description: w.description, ...(w.cost ? { cost: w.cost } : {}),
+      format: w.project.format, clips: w.project.timeline.clips.length, nodes: Object.keys(w.project.graph.nodes).length,
+      inputs: w.inputs.map(({ id, label, kind, hint }) => ({ id, label, kind, ...(hint ? { hint } : {}) })),
+      fields: w.fields,
+    }));
+  }
+
+  /** inputs: slot id → file path (assets/...); fields: field id → words. Anything left out keeps its default or stays empty. */
+  async createFromWorkflow(name: string, workflow: string, given: {
+    title?: string; inputs?: Record<string, string>; fields?: Record<string, string>;
+  } = {}) {
+    if (await projectExists(this.root, name)) throw new Error(`project "${name}" already exists`);
+    const w = await loadWorkflow(this.root, workflow);
+    for (const [slot, path] of Object.entries(given.inputs ?? {})) {
+      if (!w.inputs.some((i) => i.id === slot)) throw new Error(`workflow "${w.id}" has no input "${slot}" (has: ${w.inputs.map((i) => i.id).join(", ") || "none"})`);
+      if (path && !(await Bun.file(resolve(this.root, path)).exists())) throw new Error(`file not found: ${path}`);
+    }
+    const project = instantiate(w, name, given.title ?? w.title, given);
+    this.engine.check(project.graph, Object.keys(project.graph.nodes));
+    await saveProject(this.root, project);
+    return project;
+  }
+
+  async saveAsWorkflow(project: string, meta: { title: string; description?: string }) {
+    const p = await loadProject(this.root, project);
+    if (!meta.title.trim()) throw new Error("Give the workflow a name.");
+    const w = await saveWorkflow(this.root, p, { id: slugify(meta.title), title: meta.title.trim(), description: meta.description?.trim() || `Saved from ${p.title ?? p.name}.` });
+    return { id: w.id, title: w.title, file: `workflows/${w.id}.json` };
+  }
+
+  // ------------------------------------------------------------ managing projects
+
+  /** Every project with what the home screen shows: name, shape, length and a picture. */
+  async projectsOverview() {
+    const names = await listProjects(this.root);
+    const rows = await mapLimit(names, 6, async (name) => {
+      try {
+        const p = await loadProject(this.root, name);
+        const file = join(projectDir(this.root, name), "project.json");
+        const reel = join(this.root, "output", name, "reel.mp4");
+        let thumb: string | null = (await Bun.file(reel).exists()) ? reel : null;
+        if (!thumb) {
+          const ids = p.timeline.clips.map((c) => c.node).filter((x): x is string => !!x && !!p.graph.nodes[x]);
+          const all = ids.length ? ids : Object.keys(p.graph.nodes);
+          thumb = (await this.statuses(p, all)).find((s) => s.media && s.media.kind !== "audio")?.media?.path ?? null;
+        }
+        return {
+          name, title: p.title ?? name, format: p.format, clips: p.timeline.clips.length,
+          nodes: Object.keys(p.graph.nodes).length, thumb: thumb && relative(this.root, thumb), updated: (await stat(file)).mtimeMs,
+        };
+      } catch {
+        return null;
+      }
+    });
+    return rows.filter((r): r is NonNullable<typeof r> => !!r).sort((a, b) => b.updated - a.updated);
+  }
+
+  /** Moves the project to .cache/trash (generated media stays cached, so nothing paid is lost). */
+  async deleteProject(name: string) {
+    const dir = projectDir(this.root, name);
+    if (!(await projectExists(this.root, name))) throw new Error(`project "${name}" not found`);
+    const trash = join(this.root, ".cache", "trash");
+    await mkdir(trash, { recursive: true });
+    const dest = join(trash, `${name}-${Date.now()}`);
+    await rename(dir, dest);
+    return { deleted: name, kept_at: relative(this.root, dest) };
+  }
+
+  async duplicateProject(name: string, title?: string) {
+    const p = await loadProject(this.root, name);
+    const newTitle = title?.trim() || `${p.title ?? p.name} copy`;
+    const copy: Project = { ...structuredClone(p), name: await this.freeName(newTitle), title: newTitle };
+    await saveProject(this.root, copy);
+    const out = join(this.root, "output", name);
+    if (await stat(out).then((s) => s.isDirectory(), () => false)) await cp(out, join(this.root, "output", copy.name), { recursive: true });
+    return { name: copy.name, title: newTitle };
+  }
+
+  async renameProject(name: string, title: string) {
+    if (!title.trim()) throw new Error("Give the project a name.");
+    return this.mutate(name, (p) => { p.title = title.trim(); return { name, title: p.title }; });
+  }
+
+  async undo(name: string) {
+    await undoProject(this.root, name);
+    return historyDepth(this.root, name);
+  }
+
+  async redo(name: string) {
+    await redoProject(this.root, name);
+    return historyDepth(this.root, name);
   }
 
   /** Probe results for source files, so listing a project doesn't run ffprobe on every refresh. */
@@ -310,7 +463,7 @@ export class Studio {
     const list = await this.engine.status(p.graph, ids);
     await Promise.all(list.map(async (s) => {
       const n = p.graph.nodes[s.id]!;
-      if (n.type === "media.load" && typeof n.params?.path === "string") s.media = (await this.sourceMedia(n.params.path)) ?? undefined;
+      if (n.type === "media.load" && typeof n.params?.path === "string" && n.params.path) s.media = (await this.sourceMedia(n.params.path)) ?? undefined;
     }));
     return list;
   }
@@ -367,36 +520,142 @@ export class Studio {
     return { shape, signature };
   }
 
+  /** Why a node's last run failed, kept until the node changes or runs fine. */
+  private nodeErrors = new Map<string, { sig: string; message: string }>();
+  private static sig = (n: GraphNode) => canonical([n.params ?? {}, n.inputs ?? {}]);
+
+  /** Where every clip sits on the timeline, using planned lengths for clips that don't exist yet. */
+  private layout(p: Project, statuses: NodeStatus[], shape: (id: string) => { kind: MediaKind | null }) {
+    const media = Object.fromEntries(statuses.filter((s) => s.media).map((s) => [s.id, s.media!]));
+    const expected = (c: Clip | Overlay) => {
+      const kind = c.node ? shape(c.node).kind : null;
+      return kind ? { kind, duration: plannedSeconds(p.graph.nodes[c.node!]) } : null;
+    };
+    const clips = resolveClips(p, media, {}, { allowMissing: true, expected });
+    const describe = (o: Overlay) => {
+      const m = o.node ? media[o.node] : undefined;
+      const kind = m?.kind ?? (o.node ? shape(o.node).kind : null);
+      const full = kind === "video" ? m?.duration ?? plannedSeconds(p.graph.nodes[o.node!]) : undefined;
+      return { kind, full, ready: !!m };
+    };
+    const overlays = resolveOverlays(p, media, {}, Infinity, { allowMissing: true, expected }).map((o) => {
+      const item = (p.timeline.overlays ?? []).find((x) => x.id === o.id)!;
+      const d = describe(item);
+      return {
+        id: o.id, scene: sceneOfClip(p, item), at: Number(o.start.toFixed(3)), len: Number(o.len.toFixed(3)), overlap: 0,
+        kind: d.kind, ready: d.ready, ...(d.full !== undefined ? { full: Number(d.full.toFixed(3)) } : {}),
+      };
+    });
+    return {
+      total: Number(totalLength(clips).toFixed(3)),
+      overlays,
+      clips: clips.map((c, i) => {
+        const clip = p.timeline.clips[i]!;
+        const kind = c.media?.kind ?? (clip.node ? shape(clip.node).kind : null);
+        return {
+          id: c.id, scene: sceneOfClip(p, clip), at: Number(c.at.toFixed(3)), len: Number(c.len.toFixed(3)),
+          overlap: Number(c.overlap.toFixed(3)), kind, ready: !!c.media,
+          // length of the source: the real one, or the planned one before it is generated
+          ...(kind === "video" ? { full: Number((c.media?.duration ?? plannedSeconds(p.graph.nodes[clip.node!])).toFixed(3)) } : {}),
+        };
+      }),
+    };
+  }
+
+  /**
+   * For a node whose result no longer matches its settings: the result it made before, and what
+   * changed since. A paid result is never simply dropped from view.
+   */
+  private async previousResult(p: Project, id: string, status: string) {
+    if (status !== "not run" && status !== "running") return {};
+    const last = await this.engine.readLast(p.name, id);
+    const n = p.graph.nodes[id]!;
+    if (!last) return {};
+    const why = canonical(last.params) !== canonical(n.params ?? {}) ? "settings"
+      : canonical(last.inputs) !== canonical(n.inputs ?? {}) ? "inputs" : "upstream";
+    return {
+      previous: {
+        output: info(last.media, relative(this.root, last.media.path)), why,
+        // going back only brings the result back when it was this node that changed, not something before it
+        restorable: why !== "upstream" && Object.values(last.inputs).every((src) => !!p.graph.nodes[src]),
+      },
+    };
+  }
+
+  private remembered = new Set<string>();
+
+  /** Notes what a finished node made (also for results from before this was recorded), so it survives a later change of settings. */
+  private async rememberResult(p: Project, id: string, media: Media, keyOf: (id: string) => Promise<string>) {
+    const tag = `${p.name}/${id}/${media.path}`;
+    if (this.remembered.has(tag)) return;
+    this.remembered.add(tag);
+    try {
+      const key = await keyOf(id);
+      const n = p.graph.nodes[id]!;
+      if ((await this.engine.readLast(p.name, id))?.key !== key) {
+        await this.engine.writeLast(p.name, id, { key, params: n.params ?? {}, inputs: n.inputs ?? {}, media });
+      }
+    } catch {}
+  }
+
+  /** Puts a node's settings and connections back to the ones that made its last result, so that result is current again. Free. */
+  async restorePrevious(project: string, id: string) {
+    return this.mutate(project, async (p) => {
+      const node = p.graph.nodes[id];
+      if (!node) throw new Error(`node "${id}" not found`);
+      const last = await this.engine.readLast(project, id);
+      if (!last) throw new Error("There is no earlier result to go back to.");
+      const gone = Object.values(last.inputs).filter((src) => !p.graph.nodes[src]);
+      if (gone.length) throw new Error(`Can't go back: ${gone.join(", ")} no longer exists.`);
+      node.params = last.params;
+      node.inputs = last.inputs;
+      this.engine.check(p.graph, Object.keys(p.graph.nodes));
+      return { id, ...node };
+    });
+  }
+
   async getProject(name: string) {
     const p = await loadProject(this.root, name);
     const ids = Object.keys(p.graph.nodes);
     const statuses = await this.statuses(p, ids);
     const { shape, signature } = this.shapes(p, statuses);
-    const nodes = statuses.map((s) => {
+    const keyOf = this.engine.keys(p.graph);
+    const nodes = await Promise.all(statuses.map(async (s) => {
       const n = p.graph.nodes[s.id]!;
-      const status = registry[n.type]?.cache === false ? "source" : s.cached ? "ready" : s.running ? "running" : "not run";
+      const def = registry[n.type];
+      if (s.cached && s.media && def && def.cache !== false) void this.rememberResult(p, s.id, s.media, keyOf);
+      const status = n.type === "media.load" ? (s.media ? "source" : "empty")
+        : def?.cache === false ? "source" : s.cached ? "ready" : s.running ? "running" : "not run";
+      const err = this.nodeErrors.get(`${name}/${s.id}`);
       return {
-        id: s.id, type: n.type, params: n.params ?? {}, inputs: n.inputs ?? {}, status,
+        id: s.id, type: n.type, title: def?.titleFor?.(n.inputs ?? {}) ?? def?.title ?? n.type,
+        params: n.params ?? {}, inputs: n.inputs ?? {}, status,
+        ...(n.scene ? { scene: n.scene } : {}),
         kind: shape(s.id).kind, ...signature(s.id),
-        ...(s.media ? { output: info(s.media) } : {}),
+        ...(s.media ? { output: info(s.media, relative(this.root, s.media.path)) } : {}),
+        ...(err && status !== "ready" && err.sig === Studio.sig(n) ? { error: err.message } : {}),
+        ...(await this.previousResult(p, s.id, status)),
+        // what generating this one node costs (not counting what feeds it); null = can't tell yet
+        ...(def?.paid && status === "not run"
+          ? { cost: await Promise.resolve(def.estimateCost?.(n.params ?? {}) ?? null).catch(() => null) }
+          : {}),
       };
-    });
-    let timelineSeconds: number | null = 0;
-    for (const c of p.timeline.clips) {
-      const m = statuses.find((s) => s.id === c.node)?.media;
-      if (!m) { timelineSeconds = null; break; }
-      timelineSeconds! += m.kind === "image" ? c.duration ?? 3 : Math.min(c.out ?? m.duration ?? 0, m.duration ?? 0) - (c.in ?? 0);
-    }
+    }));
+    const layout = this.layout(p, statuses, shape);
     const reel = join(this.root, "output", name, "reel.mp4");
     return {
       name: p.name,
+      title: p.title ?? p.name,
       format: p.format,
       storyboard: await this.storyboardView(p, statuses),
       nodes,
       timeline: p.timeline,
+      layout,
       ui: p.ui ?? {},
-      timeline_seconds: timelineSeconds === null ? "unknown until all clips are generated" : Number(timelineSeconds.toFixed(2)),
-      last_render: (await Bun.file(reel).exists()) ? reel : null,
+      timeline_seconds: layout.total,
+      timeline_ready: layout.clips.length > 0 && [...layout.clips, ...layout.overlays].every((c) => c.ready),
+      last_render: (await Bun.file(reel).exists()) ? relative(this.root, reel) : null,
+      history: await historyDepth(this.root, name),
       budget: await this.budget(),
     };
   }
@@ -408,19 +667,34 @@ export class Studio {
     return result;
   }
 
+  /**
+   * scene: the timeline item (clip or sound) whose canvas the node goes on. attach (the editor):
+   * an empty clip takes the node as what it shows.
+   */
   async addNode(
     project: string, id: string, type: string, params: Record<string, unknown> = {}, inputs: Record<string, string> = {},
-    position?: { x: number; y: number },
+    opts: { position?: { x: number; y: number }; scene?: string; attach?: boolean } = {},
   ) {
     if (!NODE_ID.test(id)) throw new Error(`invalid node id "${id}" (letters, digits, _ and -, starting with a letter)`);
     if (id === "reel") throw new Error(`"reel" is reserved`);
     if (!registry[type]) throw new Error(`unknown node type "${type}". Types: ${Object.keys(registry).join(", ")}`);
     return this.mutate(project, async (p) => {
       if (p.graph.nodes[id]) throw new Error(`node "${id}" already exists; use update_node`);
-      p.graph.nodes[id] = { type, params, inputs };
+      const { scene } = opts;
+      // the editor may add a sound's node just before the sound itself
+      if (scene && !opts.attach && scene !== MUSIC_SCENE && !pictures(p).some((c) => c.id === scene || sceneOfClip(p, c) === scene)
+        && !(p.timeline.audio ?? []).some((a) => a.id === scene)) {
+        throw new Error(`no clip, overlay or sound "${scene}" on the timeline (has: ${pictures(p).map((c) => c.id).join(", ") || "none"})`);
+      }
+      p.graph.nodes[id] = { type, params, inputs, ...(scene ? { scene } : {}) };
       this.engine.check(p.graph, [id]);
       await registry[type]!.validate?.(params as never, inputs, false);
-      if (position) p.ui = { ...p.ui, positions: { ...p.ui?.positions, [id]: position } };
+      if (opts.position) p.ui = { ...p.ui, positions: { ...p.ui?.positions, [id]: opts.position } };
+      if (opts.attach && scene) {
+        const clip = pictures(p).find((c) => c.id === scene);
+        const kind = registry[type]!.io.gives === "same" ? null : this.shapes(p, []).shape(id).kind;
+        if (clip && !clip.node && kind !== "audio") clip.node = id;
+      }
       return { id, ...p.graph.nodes[id] };
     });
   }
@@ -428,6 +702,8 @@ export class Studio {
   /** params/inputs are merged; a null value removes that key. */
   async updateNode(project: string, id: string, patch: {
     params?: Record<string, unknown>; inputs?: Record<string, string | null>; replaceParams?: boolean;
+    /** The editor: when this node is wired after the node a clip shows, the clip shows this node instead. */
+    follow?: boolean;
   }) {
     return this.mutate(project, async (p) => {
       const node = p.graph.nodes[id];
@@ -450,17 +726,31 @@ export class Studio {
       }
       this.engine.check(p.graph, Object.keys(p.graph.nodes));
       await registry[node.type]!.validate?.((node.params ?? {}) as never, node.inputs ?? {}, false);
+      if (patch.follow && patch.inputs) {
+        const kind = this.shapes(p, await this.statuses(p, Object.keys(p.graph.nodes))).shape(id).kind;
+        const sources = new Set(Object.values(patch.inputs).filter((v): v is string => !!v));
+        if (kind !== "audio") {
+          for (const c of pictures(p)) {
+            if (c.node && sources.has(c.node) && node.scene && sceneOfClip(p, c) === node.scene) {
+              c.node = id;
+              delete c.in;
+              delete c.out;
+            }
+          }
+        }
+      }
       return { id, ...node };
     });
   }
 
-  /** cascade (editor delete): also disconnects consumers and drops its timeline clips. */
+  /** cascade (editor delete): also disconnects consumers; a clip showing it falls back to what fed it, or becomes empty. */
   async removeNode(project: string, id: string, opts: { cascade?: boolean } = {}) {
-    return this.mutate(project, (p) => {
-      if (!p.graph.nodes[id]) throw new Error(`node "${id}" not found`);
+    return this.mutate(project, async (p) => {
+      const node = p.graph.nodes[id];
+      if (!node) throw new Error(`node "${id}" not found`);
       const users = Object.entries(p.graph.nodes)
         .filter(([, n]) => Object.values(n.inputs ?? {}).includes(id)).map(([k]) => k);
-      const onTimeline = p.timeline.clips.some((c) => c.node === id)
+      const onTimeline = pictures(p).some((c) => c.node === id)
         || (p.timeline.audio ?? []).some((a) => a.node === id) || p.timeline.music?.node === id;
       const shots = (p.storyboard?.shots ?? []).filter((s) => s.still === id || s.clip === id);
       if (!opts.cascade) {
@@ -476,24 +766,101 @@ export class Studio {
         const n = p.graph.nodes[u]!;
         n.inputs = Object.fromEntries(Object.entries(n.inputs ?? {}).filter(([, src]) => src !== id));
       }
-      p.timeline.clips = p.timeline.clips.filter((c) => c.node !== id);
+      if (pictures(p).some((c) => c.node === id)) {
+        const { shape } = this.shapes(p, await this.statuses(p, Object.keys(p.graph.nodes)));
+        const before = Object.values(node.inputs ?? {}).find((src) => {
+          const k = shape(src).kind;
+          return (k === "image" || k === "video") && p.graph.nodes[src]?.scene === node.scene;
+        });
+        for (const c of pictures(p)) {
+          if (c.node !== id) continue;
+          delete c.in;
+          delete c.out;
+          if (before) c.node = before;
+          else delete c.node;
+        }
+      }
       if (p.timeline.audio) p.timeline.audio = p.timeline.audio.filter((a) => a.node !== id);
       if (p.timeline.music?.node === id) p.timeline.music = null;
       delete p.graph.nodes[id];
       if (p.ui?.positions) delete p.ui.positions[id];
-      return { removed: id, disconnected: users, removedClips: onTimeline };
+      for (const placed of Object.values(p.ui?.scenePositions ?? {})) delete placed[id];
+      return { removed: id, disconnected: users };
     });
   }
 
-  async setPositions(project: string, positions: Record<string, { x: number; y: number }>) {
+  /**
+   * Takes a clip or sound off the timeline together with its canvas: the nodes that live on it,
+   * unless something else (another clip, another canvas, the storyboard) still uses them.
+   */
+  async removeTimelineItem(project: string, id: string) {
     return this.mutate(project, (p) => {
-      const known = Object.fromEntries(Object.entries(positions).filter(([id]) => p.graph.nodes[id]));
-      p.ui = { ...p.ui, positions: { ...p.ui?.positions, ...known } };
+      const tl = p.timeline;
+      const clip = pictures(p).find((c) => c.id === id);
+      const sound = (tl.audio ?? []).find((a) => a.id === id);
+      if (!clip && !sound && !(id === MUSIC_SCENE && tl.music)) throw new Error(`nothing called "${id}" on the timeline`);
+      const scene = clip ? sceneOfClip(p, clip) : id;
+      if (clip) {
+        tl.clips = tl.clips.filter((c) => c !== clip);
+        if (tl.overlays) tl.overlays = tl.overlays.filter((c) => c !== clip);
+      } else if (sound) tl.audio = tl.audio!.filter((a) => a !== sound);
+      else tl.music = null;
+
+      const sceneStillOpen = pictures(p).some((c) => sceneOfClip(p, c) === scene) || (tl.audio ?? []).some((a) => a.id === scene);
+      const removed: string[] = [];
+      if (!sceneStillOpen) {
+        const mine = new Set(Object.entries(p.graph.nodes).filter(([, n]) => n.scene === scene).map(([k]) => k));
+        const pinned = new Set<string>([
+          ...pictures(p).map((c) => c.node), ...(tl.audio ?? []).map((a) => a.node), tl.music?.node,
+          ...(p.storyboard?.shots ?? []).flatMap((s) => [s.still, s.clip]),
+        ].filter((x): x is string => !!x));
+        // keep anything a node on another canvas depends on (and what that needs in turn)
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const [k, n] of Object.entries(p.graph.nodes)) {
+            if (mine.has(k) && !pinned.has(k)) continue;
+            for (const src of Object.values(n.inputs ?? {})) {
+              if (mine.has(src) && !pinned.has(src)) { pinned.add(src); grew = true; }
+            }
+          }
+        }
+        for (const k of mine) {
+          if (pinned.has(k)) continue;
+          delete p.graph.nodes[k];
+          if (p.ui?.positions) delete p.ui.positions[k];
+          removed.push(k);
+        }
+        if (p.ui?.scenePositions) delete p.ui.scenePositions[scene];
+      }
+      return { removed: id, removed_nodes: removed };
+    });
+  }
+
+  /**
+   * Remembers where nodes were dragged to. scene: the canvas they were dragged on; a node moved
+   * on a canvas that isn't its own (a shared photo) keeps a separate position there, so arranging
+   * one clip's canvas never rearranges another.
+   */
+  async setPositions(project: string, positions: Record<string, { x: number; y: number }>, scene?: string) {
+    return this.mutate(project, (p) => {
+      const home: Record<string, { x: number; y: number }> = {};
+      const away: Record<string, { x: number; y: number }> = {};
+      for (const [id, pos] of Object.entries(positions)) {
+        const n = p.graph.nodes[id];
+        if (!n) continue;
+        if (scene && n.scene !== scene) away[id] = pos;
+        else home[id] = pos;
+      }
+      p.ui = { ...p.ui, positions: { ...p.ui?.positions, ...home } };
+      if (scene && Object.keys(away).length) {
+        p.ui.scenePositions = { ...p.ui.scenePositions, [scene]: { ...p.ui.scenePositions?.[scene], ...away } };
+      }
       return p.ui;
     });
   }
 
-  async setTimeline(project: string, patch: Partial<Timeline>) {
+  async setTimeline(project: string, patch: TimelinePatch) {
     return this.mutate(project, async (p) => {
       const parsed = TimelineSchema.safeParse({
         ...p.timeline,
@@ -501,10 +868,18 @@ export class Studio {
       });
       if (!parsed.success) throw new Error(`invalid timeline:\n${z.prettifyError(parsed.error)}`);
       const next = parsed.data;
+      const ids = new Set<string>();
+      for (const it of [...next.clips, ...(next.overlays ?? []), ...(next.audio ?? [])]) {
+        if (ids.has(it.id)) throw new Error(`two timeline items are called "${it.id}"`);
+        ids.add(it.id);
+      }
       for (const [i, c] of next.clips.entries()) {
-        const node = p.graph.nodes[c.node];
-        if (!node) throw new Error(`clip ${i + 1}: node "${c.node}" not found`);
+        if (c.node && !p.graph.nodes[c.node]) throw new Error(`clip ${i + 1}: node "${c.node}" not found`);
         if (c.in !== undefined && c.out !== undefined && c.out <= c.in) throw new Error(`clip ${i + 1}: out must be after in`);
+      }
+      for (const [i, o] of (next.overlays ?? []).entries()) {
+        if (o.node && !p.graph.nodes[o.node]) throw new Error(`overlay ${i + 1}: node "${o.node}" not found`);
+        if (o.in !== undefined && o.out !== undefined && o.out <= o.in) throw new Error(`overlay ${i + 1}: out must be after in`);
       }
       for (const [i, t] of next.texts.entries()) {
         if (t.end <= t.start) throw new Error(`text ${i + 1}: end must be after start`);
@@ -515,8 +890,11 @@ export class Studio {
         const s = shape(id);
         return s.kind === null || s.kind === "audio" || (s.kind === "video" && s.sound);
       };
+      for (const [i, o] of (next.overlays ?? []).entries()) {
+        if (o.node && shape(o.node).kind === "audio") throw new Error(`overlay ${i + 1}: "${o.node}" is audio; put it in audio (the sound track) instead`);
+      }
       for (const [i, c] of next.clips.entries()) {
-        if (shape(c.node).kind === "audio") throw new Error(`clip ${i + 1}: "${c.node}" is audio; put it in audio (the sound track) or music instead`);
+        if (c.node && shape(c.node).kind === "audio") throw new Error(`clip ${i + 1}: "${c.node}" is audio; put it in audio (the sound track) or music instead`);
       }
       for (const [i, a] of (next.audio ?? []).entries()) {
         if (!p.graph.nodes[a.node]) throw new Error(`sound ${i + 1}: node "${a.node}" not found`);
@@ -699,7 +1077,7 @@ export class Studio {
   /** Every node the finished piece needs: clips, sound-track clips and generated music. */
   private timelineNodes(p: Project): string[] {
     return [...new Set([
-      ...p.timeline.clips.map((c) => c.node),
+      ...pictures(p).flatMap((c) => (c.node ? [c.node] : [])),
       ...(p.timeline.audio ?? []).map((a) => a.node),
       ...(p.timeline.music?.node ? [p.timeline.music.node] : []),
     ])];
@@ -749,7 +1127,13 @@ export class Studio {
   /** Validates, checks budgets, then runs in the background. Await `run.promise` or use waitRun. */
   async startRun(project: string, opts: { nodes?: string[]; render?: boolean; guard: SpendGuard; log?: (m: string) => void }): Promise<RunState> {
     const p = await loadProject(this.root, project);
-    if (opts.render && !p.timeline.clips.length) throw new Error("timeline has no clips; use set_timeline first");
+    if (opts.render && !p.timeline.clips.length) throw new Error("The timeline is empty: add a clip first.");
+    if (opts.render) {
+      const empty = p.timeline.clips.findIndex((c) => !c.node);
+      if (empty >= 0) throw new Error(`Clip ${empty + 1}${p.timeline.clips[empty]!.title ? ` (${p.timeline.clips[empty]!.title})` : ""} is empty: add something to it or remove it.`);
+      const blank = (p.timeline.overlays ?? []).find((o) => !o.node);
+      if (blank) throw new Error(`An overlay${blank.title ? ` (${blank.title})` : ""} is empty: add something to it or remove it.`);
+    }
     const targets = opts.render ? this.timelineNodes(p) : opts.nodes ?? [];
     if (!targets.length) throw new Error("no nodes to run");
     if (opts.render) {
@@ -777,6 +1161,11 @@ export class Studio {
         const res = await this.engine.run(p.graph, targets, { project, log });
         run.spent = res.spent;
         Object.assign(run.errors, res.errors);
+        for (const t of targets) {
+          const n = p.graph.nodes[t];
+          if (res.errors[t] && n) this.nodeErrors.set(`${project}/${t}`, { sig: Studio.sig(n), message: res.errors[t]! });
+          else this.nodeErrors.delete(`${project}/${t}`);
+        }
         const outDir = join(this.root, "output", project);
         await mkdir(outDir, { recursive: true });
         for (const [id, m] of Object.entries(res.media)) {
@@ -793,7 +1182,7 @@ export class Studio {
           const keyOf = this.engine.keys(p.graph);
           const keys = Object.fromEntries(await Promise.all(targets.map(async (t) => [t, await keyOf(t)] as const)));
           const clips = resolveClips(p, res.media, keys);
-          const total = clips.reduce((s, c) => s + c.duration, 0);
+          const total = totalLength(clips);
           let music: { path: string; key: string } | null = null;
           const m = p.timeline.music;
           if (m?.node) music = { path: res.media[m.node]!.path, key: keys[m.node]! };
@@ -802,7 +1191,9 @@ export class Studio {
             if (!(await Bun.file(path).exists())) throw new Error(`music file not found: ${m.path}`);
             music = { path, key: sha(await Bun.file(path).arrayBuffer()) };
           }
-          const r = await renderTimeline(this.root, p, { clips, sounds: resolveSounds(p, res.media, keys, total, log), music }, log);
+          const r = await renderTimeline(this.root, p, {
+            clips, overlays: resolveOverlays(p, res.media, keys, total), sounds: resolveSounds(p, res.media, keys, total, log), music,
+          }, log);
           const dest = join(outDir, "reel.mp4");
           await rm(dest, { force: true });
           await copyFile(r.path, dest, constants.COPYFILE_FICLONE);
@@ -842,6 +1233,106 @@ export class Studio {
       ...(Object.keys(run.errors).length ? { errors: run.errors } : {}),
       log_tail: run.log.slice(-12),
       ...(run.status === "running" ? { hint: "still running; call get_run again (nothing is lost if you wait)" } : {}),
+    };
+  }
+
+  // ------------------------------------------------------------ prompt helper
+
+  /** Rewrites a rough idea into a prompt the node's model can work with. Costs a fraction of a cent. */
+  async improvePrompt(project: string, nodeId: string, text: string) {
+    const p = await loadProject(this.root, project);
+    const node = p.graph.nodes[nodeId];
+    if (!node) throw new Error(`node "${nodeId}" not found`);
+    const guide = PROMPT_GUIDE[node.type];
+    if (!guide) throw new Error("This node's text is used word for word, so there is nothing to improve.");
+    if (!text.trim()) throw new Error("Write a few words about what you want first.");
+    const { promptModel } = await this.config();
+    const b = await this.budget();
+    if (b.remaining_usd <= 0) throw new Error("Today's budget is used up (config.json: dailyBudgetUsd).");
+    const wired = Object.keys(node.inputs ?? {});
+    const { text: out, cost } = await chat({
+      model: promptModel,
+      max_tokens: 400,
+      messages: [
+        {
+          role: "system",
+          content: `You write prompts for ${guide} Rewrite the user's idea as one prompt of 40 to 90 words. Keep every concrete ` +
+            "detail they gave and their intent; add only what a model needs to make it look good. Plain descriptive sentences, " +
+            "no lists, no quality tags like \"8k, masterpiece\", no preamble. Reply with the prompt only.",
+        },
+        {
+          role: "user",
+          content: `${text.trim()}\n\n(Format: ${p.format.width}x${p.format.height}${wired.length ? `; connected inputs: ${wired.join(", ")}` : ""})`,
+        },
+      ],
+    });
+    if (cost > 0) await recordSpend(this.root, { project, node: nodeId, type: "prompt.improve", model: promptModel, cost });
+    return { text: out.replace(/^["“]|["”]$/g, ""), cost_usd: cost };
+  }
+
+  // ------------------------------------------------------------ editor preview
+
+  /** Runs every free, local node that is out of date and has what it needs. Never spends. */
+  private async runFree(p: Project): Promise<void> {
+    const ids = Object.keys(p.graph.nodes).filter((id) => {
+      const def = registry[p.graph.nodes[id]!.type];
+      return def && !def.paid && def.cache !== false;
+    });
+    const due = (await Promise.all(ids.map(async (id) => {
+      const plan = await this.engine.plan(p.graph, [id]).catch(() => null);
+      return plan?.toRun.length && !plan.toRun.some((n) => registry[p.graph.nodes[n]!.type]?.paid) ? id : null;
+    }))).filter((x): x is string => !!x);
+    if (due.length) await this.engine.run(p.graph, due, { project: p.name, log: () => {} });
+  }
+
+  private drafts = new Map<string, Promise<unknown>>();
+
+  /**
+   * A quick half-size render of the timeline as it stands, for the editor's player. Clips that
+   * aren't generated yet play as grey placeholders of their planned length. Costs nothing.
+   */
+  async draft(name: string) {
+    const prev = this.drafts.get(name) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(() => this.draftNow(name));
+    this.drafts.set(name, next);
+    try {
+      return await next;
+    } finally {
+      if (this.drafts.get(name) === next) this.drafts.delete(name);
+    }
+  }
+
+  private async draftNow(name: string) {
+    const p = await loadProject(this.root, name);
+    await this.runFree(p).catch(() => {});
+    if (!p.timeline.clips.length) return { file: null, duration: 0, pending: [] as string[] };
+    const ids = Object.keys(p.graph.nodes);
+    const statuses = await this.statuses(p, ids);
+    const { shape } = this.shapes(p, statuses);
+    const media = Object.fromEntries(statuses.filter((s) => s.media).map((s) => [s.id, s.media!]));
+    const keyOf = this.engine.keys(p.graph);
+    const used = this.timelineNodes(p).filter((id) => media[id]);
+    const keys = Object.fromEntries(await Promise.all(used.map(async (id) => [id, await keyOf(id).catch(() => undefined)] as const)));
+    const expected = (c: Clip | Overlay) => {
+      const kind = c.node ? shape(c.node).kind : null;
+      return kind ? { kind, duration: plannedSeconds(p.graph.nodes[c.node!]) } : null;
+    };
+    const clips = resolveClips(p, media, keys, { allowMissing: true, expected });
+    const total = totalLength(clips);
+    const overlays = resolveOverlays(p, media, keys, total, { allowMissing: true, expected });
+    let music: { path: string; key: string } | null = null;
+    const m = p.timeline.music;
+    if (m?.node && media[m.node]) music = { path: media[m.node]!.path, key: keys[m.node] ?? m.node };
+    else if (m?.path) {
+      const f = Bun.file(resolve(this.root, m.path));
+      if (await f.exists()) music = { path: resolve(this.root, m.path), key: `${m.path}|${f.size}|${f.lastModified}` };
+    }
+    const r = await renderTimeline(
+      this.root, p, { clips, overlays, sounds: resolveSounds(p, media, keys, total, () => {}, { allowMissing: true }), music }, () => {}, { draft: true },
+    );
+    return {
+      file: relative(this.root, r.path), duration: Number(r.duration.toFixed(3)),
+      pending: [...clips, ...overlays].filter((c) => !c.media).map((c) => c.id),
     };
   }
 

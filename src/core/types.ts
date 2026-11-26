@@ -23,6 +23,10 @@ export interface InputSpec {
   kind: MediaKind | MediaKind[];
   optional?: boolean;
   description?: string;
+  /** Plain name shown on the node card, e.g. "Start image". */
+  label?: string;
+  /** Hidden on the card until it is connected or the one before it is (keeps cards short). */
+  more?: boolean;
 }
 
 export interface NodeContext {
@@ -41,6 +45,12 @@ export interface NodeDef<P = any> {
   /** Shown to the AI (MCP) and in the UI. Say what it does and when to use it. */
   description: string;
   category: "source" | "generate" | "filter";
+  /** Where it sits in the editor's library. */
+  group: "media" | "image" | "video" | "sound" | "tools";
+  /** One plain line for people (the description is written for the AI). */
+  hint: string;
+  /** Title as wired right now, e.g. "Image → Video" once a start image is connected. */
+  titleFor?(inputs: Record<string, string>): string;
   /**
    * What this node type can take and give, shown in the library and to the AI
    * (e.g. image + text → video + audio). A nested list means "one of these".
@@ -79,6 +89,8 @@ export interface GraphNode {
   params?: Record<string, unknown>;
   /** input name -> id of the upstream node */
   inputs?: Record<string, string>;
+  /** Id of the timeline item (clip or sound) whose canvas this node lives on; none = shared. */
+  scene?: string;
 }
 
 export interface Graph {

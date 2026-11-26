@@ -9,6 +9,7 @@ export function kindFromPath(path: string): MediaKind {
 }
 
 export async function exec(cmd: string[]): Promise<string> {
+  if (process.env.DEBUG_FFMPEG) console.error(cmd.map((c) => (/[\s;'[\]]/.test(c) ? JSON.stringify(c) : c)).join(" "));
   const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([
     new Response(proc.stdout).text(),

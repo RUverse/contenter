@@ -8,40 +8,41 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Studio } from "./app.ts";
 import { ROOT, setupEnv } from "./core/env.ts";
-import { AudioClipSchema, ClipSchema, MusicSchema, TextSchema } from "./core/project.ts";
+import { AudioClipSchema, ClipSchema, MusicSchema, OverlaySchema, TextSchema } from "./core/project.ts";
 
 console.log = console.error;
 await setupEnv();
 const studio = new Studio(ROOT);
 
-const INSTRUCTIONS = `Content Creator makes marketing media from node graphs: short vertical videos (reels, ads) assembled on a timeline, and still images (ad visuals, thumbnails).
+const INSTRUCTIONS = `Contenter makes short videos (reels, ads, animations) and still images from AI models, cheaply. A project is a timeline of clips; every clip has its own small canvas of nodes that make what the clip shows. The user watches everything you do live in the editor and can change any of it by hand afterwards, so keep the project tidy and readable.
 
-Every node says what it takes and gives, e.g. image + text → video + audio (list_node_types shows it per node type, get_project per node as it is wired now). Kinds are image, video, audio and text; text is typed into the node (prompt, script). An output only connects to an input that accepts its kind.
+How a project is put together
+- Timeline: clips in order (the main video; each clip plays its own sound), overlays (pictures laid over the main video at a time, e.g. product close-ups over a talking head: the main clip's sound keeps playing under them), texts, a sound track (separate sounds placed at a time: voiceover, effects) and music. set_timeline writes it; each clip and overlay has an id.
+- Sound stays with its picture: a talking clip belongs on the main video whole, with cutaways as overlays on top. Don't split a talking clip around b-roll or copy its audio to the sound track.
+- Canvas per clip: pass scene: "<clip id>" to add_node so the node appears on that clip's canvas, and point the clip at the node that makes its picture (clip.node). Nodes used by several clips (a character sheet, a product photo) get no scene: they are shared.
+- Nodes say what they take and give, e.g. image + text → video. list_node_types has every node, its inputs and params; get_project shows each node as wired now. An output only connects to an input of the same kind.
+- The usual chain for one clip: image.generate (the still) → video.generate with that still as firstFrame. Keep a character or product consistent by connecting the same reference image to every image.generate (ref1). video.frame grabs the last frame of a clip to start the next one from it.
+- Workflows are saved projects to start from (list_workflows, create_project_from_workflow): e.g. a UGC product ad from one product photo.
 
-Work in stages through the project's storyboard, and let the user approve each stage before you pay for the next. They see the storyboard, every node and the timeline live in the editor, where they approve or ask for changes per item; they can also tell you in chat.
+Work in stages through the project's storyboard, and let the user approve each stage before you pay for the next. They approve or ask for changes per item in the editor; they can also tell you in chat.
 1. Plan (free): set_storyboard with a brief, the script and the shots: per shot what is seen, what is said, text on screen and seconds. Short shots (2-4 s) hide model flaws; put the hook in the first 2 s. Then ask the user to look and wait_for_review. Paid runs are refused until the plan is approved.
-2. Stills (cents each): one image per shot. list_assets has the user's product and character photos; image.generate with those as references keeps them consistent. Link each node to its shot (set_storyboard shot_updates: {id, still: node}), run it, preview it, and wait_for_review. On "changes", read the note, change the node (prompt, settings, or bump take) and run again; the item goes back to the user automatically.
-3. Motion (most of the cost): video.generate with each approved still as firstFrame, or video.avatar when a person must say exact words. Link it as the shot's clip. Give the estimate first. A clip's run is refused while its still isn't approved.
-4. Sound: audio.speech for voiceover, audio.music (or an audio asset) for music.
-5. Edit: set_timeline (clips with trims, texts, audio, music), render_reel, preview target "reel", then wait_for_review for the final verdict.
+2. Timeline skeleton (free): set_timeline with one empty clip per shot ({id, title}), so the user sees the structure.
+3. Stills (cents each): one image per shot, on that clip's canvas. list_assets has the user's product and character photos. Link each node to its shot (set_storyboard shot_updates: {id, still: node}), run it, preview it, and wait_for_review. On "changes", read the note, change the node (prompt, settings, or bump take) and run again; the item goes back to the user automatically.
+4. Motion (most of the cost): video.generate with each approved still as firstFrame, or video.avatar when a person must say exact words. Link it as the shot's clip and set it as the timeline clip's node. Give the estimate first. A clip's run is refused while its still isn't approved.
+5. Sound: audio.speech for voiceover (timeline audio), audio.music or an audio asset for music.
+6. Edit: set_timeline (trims, speed, transitions, texts, audio, music), render_reel, preview target "reel", then wait_for_review for the final verdict.
 get_storyboard always says the stage and what is next. Every verdict is tied to exactly what the user saw: when you change a planned shot, a node or the cut, that item waits for the user again.
 A still ad uses kind "still": each shot is one finished image (media.fit to the size, media.text for the headline or price); it is done when all images are approved. Files land in output/<project>/.
-
-Nodes:
-- source: media.load (an image, video or audio file from assets/)
-- generate (paid): image.generate (text + reference images → image), video.generate (text + first/last frame or references → video, plus audio when generate_audio is on), video.avatar (photo + script → lip-synced talking clip), audio.speech (text → voiceover), audio.music (text → music)
-- local and free: media.fit (crop, resize, pad), media.adjust (brightness, contrast, curves), media.text (burn text into an image or clip)
-list_node_types has every param; list_models has capabilities and prices for video, image, speech and music models.
+If the user only wants a quick edit to an existing project (retime a clip, change a prompt), just do it; the storyboard is for making new pieces.
 
 Running: estimate, then run_nodes with max_cost_usd >= the estimate. Video takes ~20s-2min; if status is "running", call get_run. Check every result with preview before building on it: change the prompt, bump "take" for another try, or trim it on the timeline.
 
 Cost rules:
 - Only generate nodes cost money. Finished nodes are cached; re-running them is free, so never recreate a node just to reuse its output.
-- Tell the user the estimate before spending more than about $0.50, and prefer cheap models. Check list_models for current prices.
-- tbc/mischief-1 is very cheap but 16:9 only: letterbox the 9:16 frame into 1280x720 (media.fit mode=contain), then crop the 9:16 middle of the result back out (media.fit with crop).
+- Tell the user the estimate before spending more than about $0.50, and prefer cheap models. list_models has current prices and what each model supports.
 - A daily budget is enforced by the server. If it blocks a run, ask the user; do not try to work around it.`;
 
-const server = new McpServer({ name: "content-creator", version: "0.4.0" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "contenter", version: "0.5.0" }, { instructions: INSTRUCTIONS });
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const text = (x: unknown): Content => ({ type: "text", text: typeof x === "string" ? x : JSON.stringify(x, null, 1) });
@@ -114,11 +115,34 @@ server.registerTool("list_projects", {
   annotations: readOnly,
 }, handler(async () => studio.listProjects()));
 
+server.registerTool("list_workflows", {
+  title: "List workflows",
+  description: "Saved workflows to start a project from: what each makes, the media it needs (inputs) and the words to fill in (fields).",
+  annotations: readOnly,
+}, handler(async () => studio.workflows()));
+
+server.registerTool("create_project_from_workflow", {
+  title: "Create project from a workflow",
+  description: "New project with the workflow's nodes and timeline already in place. Nothing is generated yet. Inputs left out stay empty slots the user fills in the editor.",
+  inputSchema: {
+    name: z.string().describe("lowercase letters, digits, - and _"),
+    workflow: z.string().describe("workflow id from list_workflows"),
+    title: z.string().optional().describe("display name"),
+    inputs: z.record(z.string(), z.string()).optional().describe("input id -> file path, e.g. {product: \"assets/bottle.png\"}"),
+    fields: z.record(z.string(), z.string()).optional().describe("field id -> words, e.g. {product_name: \"Glow Serum\"}"),
+  },
+  annotations: edit,
+}, handler(async (a) => {
+  const p = await studio.createFromWorkflow(a.name, a.workflow, { title: a.title, inputs: a.inputs, fields: a.fields });
+  return studio.getProject(p.name);
+}));
+
 server.registerTool("create_project", {
   title: "Create project",
   description: "New empty project (graph + timeline). Defaults to 1080x1920 at 30fps, the reel format.",
   inputSchema: {
     name: z.string().describe("lowercase letters, digits, - and _"),
+    title: z.string().optional().describe("display name, e.g. \"Umbrella man\""),
     width: z.number().int().optional(),
     height: z.number().int().optional(),
     fps: z.number().optional(),
@@ -126,11 +150,11 @@ server.registerTool("create_project", {
   annotations: edit,
 }, handler(async (a) => studio.createProject(a.name, {
   ...(a.width ? { width: a.width } : {}), ...(a.height ? { height: a.height } : {}), ...(a.fps ? { fps: a.fps } : {}),
-})));
+}, a.title)));
 
 server.registerTool("get_project", {
   title: "Get project",
-  description: "The project's storyboard (stage and verdicts), nodes (what each takes and gives as wired now, status ready / not run, output info), timeline, last render and today's budget.",
+  description: "The project's storyboard (stage and verdicts), nodes (what each takes and gives as wired now, which clip's canvas it is on, status ready / not run, output info), timeline, where each clip sits (layout), last render and today's budget.",
   inputSchema: { project },
   annotations: readOnly,
 }, handler(async (a) => studio.getProject(a.project)));
@@ -144,9 +168,10 @@ server.registerTool("add_node", {
     type: z.string().describe("node type from list_node_types"),
     params: z.record(z.string(), z.unknown()).optional(),
     inputs: z.record(z.string(), z.string()).optional().describe("input name -> upstream node id"),
+    scene: z.string().optional().describe("id of the timeline clip (or sound) whose canvas the node goes on; omit for nodes shared by several clips"),
   },
   annotations: edit,
-}, handler(async (a) => studio.addNode(a.project, a.id, a.type, a.params, a.inputs)));
+}, handler(async (a) => studio.addNode(a.project, a.id, a.type, a.params, a.inputs, { scene: a.scene })));
 
 server.registerTool("update_node", {
   title: "Update node",
@@ -239,10 +264,11 @@ server.registerTool("wait_for_review", {
 
 server.registerTool("set_timeline", {
   title: "Set timeline",
-  description: "Replace any of: clips (video and images, in order), texts (overlays), audio (voiceover and other sounds placed at a time), music (a file or an audio node; dips under the audio track), clipVolume. Omitted fields stay unchanged; music=null removes music.",
+  description: "Replace any of: overlays (pictures over the main video: {node, start, in/out or duration}; silent unless volume is set), clips (in order; each may have a title, the node it shows, trims, speed, volume, a transition from the previous clip, a camera move for stills; a clip without a node is an empty slot), texts (overlays), audio (voiceover and other sounds placed at a time), music (a file or an audio node; dips under the audio track), clipVolume. Omitted fields stay unchanged; music=null removes music. Keep clip ids stable: each id is also that clip's canvas.",
   inputSchema: {
     project,
     clips: z.array(ClipSchema).optional(),
+    overlays: z.array(OverlaySchema).optional(),
     texts: z.array(TextSchema).optional(),
     audio: z.array(AudioClipSchema).optional(),
     music: MusicSchema.nullable().optional(),
@@ -250,7 +276,7 @@ server.registerTool("set_timeline", {
   },
   annotations: edit,
 }, handler(async (a) => studio.setTimeline(a.project, {
-  clips: a.clips, texts: a.texts, audio: a.audio, music: a.music, clipVolume: a.clipVolume,
+  clips: a.clips, overlays: a.overlays, texts: a.texts, audio: a.audio, music: a.music, clipVolume: a.clipVolume,
 })));
 
 // ------------------------------------------------------------ run

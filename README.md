@@ -1,58 +1,108 @@
 # Contenter
 
-A small tool for making marketing media (reels, video ads, still ads) from AI models on OpenRouter, without the cost of hosted tools or the complexity of ComfyUI.
+A small studio for making AI videos, reels and ads on your own machine, paying only for the models you use (through [OpenRouter](https://openrouter.ai)) instead of a subscription. It has a timeline like a video editor and a node canvas like ComfyUI, without ComfyUI's complexity.
 
-- A **project** is a storyboard, a node graph and a timeline, stored in `projects/<name>/project.json`.
-- The **storyboard** is the plan: the idea, the script and the shots. You approve it, then each shot's image, then each clip, then the cut, or you ask for changes with a note. Your agent reads those verdicts before it spends anything.
-- **Nodes** produce media, and each one says what it takes and gives: `image + text → video + audio`, `text → audio`, `image → image`. Some call AI models; others are free local ffmpeg steps. Any output connects to any input that accepts its kind, so models can be mixed freely.
-- The **timeline** puts node outputs in order, trims them, adds text overlays, a sound track (voiceover) and music, and renders one MP4. A still ad needs no timeline: its last node is the result.
-- Three front ends drive the same engine: the **editor UI**, an **MCP server** (so your own AI agent can build things for you, step by step), and a **CLI**. They all edit the same project files, so changes from one show up in the others immediately.
+- A **project** is a timeline of clips, plus overlays, text, a sound track and music.
+- Every **clip has its own canvas**. Add a clip, and the canvas above it is where you make what the clip shows: a *Text → Image* node with your description, then an *Image → Video* node connected to it. The last node is what plays on the timeline.
+- **Nodes are named by what goes in and what comes out.** Each card has its prompt, its model (with the price) and a Generate button that tells you what it costs before it spends.
+- **Workflows** are saved projects to start from: nodes, timeline and all. Two are included: a UGC product ad from one product photo, and a painterly animation of a man sharing his umbrella in New York.
+- Your **AI agent** can drive all of it over MCP (Claude Code, Claude Desktop, …) while you watch in the editor, and you can change anything by hand afterwards.
+
+Everything is a file in this folder: projects in `projects/`, your media in `assets/`, results in `output/`.
 
 ## Setup
 
-Requires [Bun](https://bun.sh) and ffmpeg. Put your key in `.env`:
+Requires [Bun](https://bun.sh) and ffmpeg. Put your OpenRouter key in `.env`:
 
 ```
 OPENROUTER_API_KEY=sk-or-v1-...
 ```
 
-## Editor
-
 ```sh
-bun run ui        # http://127.0.0.1:5170  (bun run ui:dev for hot reload while developing)
+bun install
+bun run ui        # http://127.0.0.1:5170  (bun run ui:dev reloads while you change the code)
 ```
 
-- **Storyboard / Nodes:** switch the main area between the plan and the node canvas. The storyboard shows where the piece stands (Plan → Stills → Motion → Sound & edit → Done), whose turn it is, and every shot with its image or clip. Approve, or ask for changes with a note for your agent. A verdict sticks to exactly what you saw: when the agent changes that shot, node or cut, it comes back to you. Clicking a shot's image opens that node in the preview and settings.
-- **Sidebar:** your media (drop photos, videos or sound to upload), generate nodes, filters, and templates ("Animate a photo", "Same character, new scene", "Make a photo talk", "Still ad with a headline").
-- **Canvas:** drag nodes in, connect outputs to inputs (only compatible ones snap), select to edit, Backspace to delete. Each card shows what it takes and gives as wired right now, its result, status, cost and generation time.
-- **Preview:** the selected node's result or the rendered reel, always in a true 9:16 frame.
-- **Settings:** fields come from each node's schema. Model fields list prices, and duration, resolution and aspect ratio only offer what the chosen model supports. "New take" re-rolls a finished generation.
-- **Timeline:** clips as filmstrips (drag to reorder, select to trim), text overlays, a Sound lane for voiceover, and music (a file or a generated track) that turns itself down while the Sound lane plays.
-- **Spending:** nothing paid runs on one click. Paid buttons show the estimate ("Generate ~$0.12") and need a second click ("Spend ~$0.12"). The daily budget meter is in the top bar.
-- **Live updates:** when an AI builds a reel over MCP, you watch the nodes and timeline appear in the editor.
+## The editor
+
+**Home** lists your projects and the workflows. *New project* asks for a name and a shape (vertical 9:16, portrait 4:5, square, wide 16:9).
+
+**Timeline** (bottom)
+- *Video*: the main picture. Click **+** for an empty clip, an upload, or one of your files. Click a clip to open its canvas. Drag a clip to reorder it, drag its edges to trim it. **Split** (or `S`) cuts the clip under the playhead in two.
+- **A clip's sound belongs to the clip.** A video with sound shows its waveform as a strip under its picture, and the two always move together. Clips without sound say *silent*.
+- *Overlay*: pictures laid over the main video for a while, such as a product close-up while someone keeps talking. An overlay covers the picture only; the main video's sound keeps playing under it. Drag it to where it should appear.
+- Per clip, in the settings on the right: name, start and end, speed, the volume of its own sound, a transition from the previous clip (crossfade, dip to black, slide, wipe, zoom, blur), and a slow camera move for still images.
+- *Text*: titles and captions that appear for a while; drag to move, drag the edges to change when they show.
+- *Sound*: separate sounds that aren't part of a clip (a voiceover, an effect), each placed at a time. They play whatever picture is on screen, and moving clips does not move them.
+- *Music*: one track under everything, which turns itself down while someone is talking.
+- The ruler moves the playhead; `Space` plays. The player on the right shows a quick half-size render of the timeline that updates as you edit. Clips that aren't generated yet show as grey, at their planned length.
+
+**Canvas** (middle)
+- Shows the nodes of the open clip. *Whole project* shows every node at once. Nodes that several clips use (a product photo, a character sheet) are shared and appear on every clip's canvas.
+- An empty clip asks what it should show and adds the nodes for you: describe an image and bring it to life, describe a video, a person who talks, or your own file.
+- Click a node in the library on the left and it is added to the open canvas, already connected when that makes sense. Or drag it in and connect the dots yourself: only matching kinds snap together (blue image, pink video, green sound).
+- Wiring is forgiving. Let go of a wire anywhere on a node and it goes into the first free input that fits. To change a connection, pull it out of its input and drop it on another input or node; drop it on empty canvas to remove it. Clicking a wire shows a button that removes it.
+- Shared nodes stay on every clip's canvas whether or not anything is connected to them, and you can drag them wherever you like; each canvas remembers its own arrangement.
+- **Generate** shows what the node costs; the first click works out the full price including any earlier step that isn't made yet, the second click spends. **Improve prompt** rewrites a rough idea into a fuller prompt for well under a cent. **Try again** makes a new version with the same settings.
+- A result you paid for is never dropped from view. Change a node's settings or connections afterwards and its last result stays on the card, marked *Out of date*, with **Generate again** and a link to go back to the settings that made it (free). A node's settings are locked while it is generating.
+- A model menu lists the cheapest models first and greys out the ones that can't do what the node is wired for (for example, a model that can't start from an image).
+
+**Top bar**: undo and redo (`⌘Z`, `⇧⌘Z`; they also undo what your agent did), today's spending against your daily limit, **Generate all missing**, and **Export video**, which renders the full-quality file to `output/<project>/reel.mp4`. The **⋯** menu duplicates or deletes the project, or saves it as a workflow.
+
+**Storyboard** (tab next to Canvas) is where an agent's plan lives: you approve it, then each shot's image, then each clip, then the cut. Details below.
+
+### Nodes
+
+| in the library | type | takes → gives | |
+|---|---|---|---|
+| Your media | `media.load` | → image, video or audio | a file from `assets/`, or an empty slot to fill |
+| Text → Image, Image → Image | `image.generate` 💲 | text + images → image | reference images keep a person or product the same, or are edited |
+| Text → Video, Image → Video | `video.generate` 💲 | text + image → video (+ sound) | start and end images; the card says *with sound* or *silent*, and the model menu says which models can make sound |
+| Talking photo | `video.avatar` 💲 | image + text → video + audio | a photo says exactly your script, lip-synced |
+| Voiceover | `audio.speech` 💲 | text → audio | a voice you pick reads your text |
+| Music | `audio.music` 💲 | text → audio | a background track |
+| Crop & resize | `media.fit` | image or video → same | vertical, square, wide, or any size |
+| Adjust colors | `media.adjust` | image or video → same | brightness, contrast, color strength, looks |
+| Add text | `media.text` | image or video + text → same | a headline burned into the picture |
+| Grab frame | `video.frame` | video → image | the last frame of a clip, to start the next clip from it |
+
+Free nodes run by themselves as soon as they have what they need. Paid ones (💲) never run without you confirming the price.
+
+### Workflows
+
+A workflow is a JSON file in `workflows/`: a project's nodes, timeline and layout, the media slots to fill (`inputs`), and the words that get dropped into its prompts (`fields`, written `{{like_this}}`). Starting from one creates a normal project; nothing is generated until you say so.
+
+- **UGC product ad** (`ugc-product-ad`, about $0.90): one product photo in, an 11-second vertical ad out. A creator holds the product and talks to the camera (Talking photo, one clip on the Video lane), two close-ups of the product sit on the Overlay lane while the voice keeps going, with on-screen text and music.
+- **Umbrella man in New York** (`umbrella-man`, about $0.60): four painterly shots with crossfades and a closing line. One character sheet is connected to every shot, so he looks the same throughout.
+
+*Save as a workflow* in a project's ⋯ menu writes your own.
 
 ## Let your AI agent do it (MCP)
 
-Copy `.mcp.example.json` to `.mcp.json` to register the server for Claude Code in this folder. Approve it once, then ask something like:
+Copy `.mcp.example.json` to `.mcp.json` (use the absolute path to `src/mcp.ts` if your client doesn't start servers from this folder), approve it once, then ask something like:
 
-> Make a 10s reel of the character in assets/character.png: one shot of him in a café, one twirling his mustache, hook text "Monday mornings be like". Keep it under $0.50.
+> Make a 12 second reel for my coffee brand from assets/bag.png: three shots, a voiceover, music. Keep it under $1.
 
-The server tells the agent to work the way people who make good AI ads work, through the storyboard, with your approval between stages:
+or
+
+> Start a project from the umbrella-man workflow, but set it in Tokyo at night.
+
+The server tells the agent to work in stages through the storyboard, with your approval between them:
 
 1. **Plan** (free): idea, script and shot list. Your agent can't spend money until you approve it.
-2. **Stills** (cents): one image per shot. You approve each or ask for changes; the agent reads your note and redoes it.
+2. **Stills** (cents): one image per shot, each on its clip's canvas. You approve each or ask for changes; the agent reads your note and redoes it.
 3. **Motion** (most of the cost): each approved still becomes a clip. A clip can't be generated while its still isn't approved.
 4. **Sound:** voiceover and music.
-5. **Edit:** timeline, text, render to `output/<project>/reel.mp4`, then your verdict on the cut.
+5. **Edit:** timeline, text, export, then your verdict on the cut.
 
-You give verdicts in the editor (the agent waits for them with `wait_for_review`) or tell the agent in chat (it records them with `review`, marked "via your agent"). A still ad is a storyboard of kind `still`: each shot is one finished image.
+You give verdicts in the editor (the agent waits with `wait_for_review`) or tell the agent in chat (it records them with `review`, marked "via your agent"). A verdict sticks to exactly what you saw: when the agent changes that shot, node or cut, it comes back to you.
 
 **Claude Desktop:** add this to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
-    "content-creator": {
+    "contenter": {
       "command": "/opt/homebrew/bin/bun",
       "args": ["/absolute/path/to/contenter/src/mcp.ts"]
     }
@@ -60,81 +110,55 @@ You give verdicts in the editor (the agent waits for them with `wait_for_review`
 }
 ```
 
-### Tools
-
 | group | tools |
 |---|---|
-| discover | `list_node_types`, `list_models`, `list_assets`, `import_asset` |
-| build | `list_projects`, `create_project`, `get_project`, `add_node`, `update_node`, `remove_node` |
-| plan | `get_storyboard` (stage, verdicts, what's next), `set_storyboard`, `review` (pass on what you said in chat), `wait_for_review` |
-| timeline | `set_timeline` (clips with in/out, text overlays, sound track, music) |
+| discover | `list_node_types`, `list_models`, `list_assets`, `import_asset`, `list_workflows` |
+| build | `list_projects`, `create_project`, `create_project_from_workflow`, `get_project`, `add_node` (with `scene`: the clip whose canvas it goes on), `update_node`, `remove_node` |
+| plan | `get_storyboard`, `set_storyboard`, `review`, `wait_for_review` |
+| timeline | `set_timeline` (clips with trims, speed, volume, transitions and camera moves; overlays over the main video; texts; sound track; music) |
 | run | `estimate` (free), `run_nodes`, `render_reel`, `get_run` |
-| look | `preview`: a frame strip of any node or the reel (a waveform for audio), so the AI can see its results |
+| look | `preview`: a frame strip of any node or the exported video (a waveform for audio), so the AI can see its results |
 
 ### Spending guardrails
 
-- When a project has a storyboard, the agent's paid runs are refused until you approve the plan, and a shot's clip is refused until you approve its still.
-- Every paid call (`run_nodes`, `render_reel`) must pass `max_cost_usd`. It is refused before anything runs if the estimate is higher.
-- A daily budget (`config.json` → `dailyBudgetUsd`, default $5) is enforced across all calls. Runs still in progress count against it.
-- Models priced per token have no estimate. Those runs are refused unless `allow_unknown_cost` is set.
+- In the editor nothing paid runs on one click, and every button shows its price first.
+- For the agent: paid runs are refused until you approve the plan, and a shot's clip is refused until you approve its still. Every paid call must pass `max_cost_usd` and is refused if the estimate is higher.
+- A daily budget (`config.json` → `dailyBudgetUsd`, default $5) covers the editor and the agent. Runs still in progress count against it.
 - Every paid generation is logged to `.cache/ledger.jsonl`.
 
 ## CLI
 
 ```sh
-bun run gen character-hook --dry-run     # plan + cost, spends nothing
-bun run gen character-hook veo_clip      # generate specific nodes (default: timeline clips)
-bun run render character-hook            # generate missing clips + render the reel
-bun run models --aspect 9:16             # video models + $/s   (--image, --speech, --music for the others)
+bun run gen my-project --dry-run         # what would run and what it costs; spends nothing
+bun run gen my-project shot1             # generate specific nodes (default: everything on the timeline)
+bun run render my-project                # generate what's missing, then export
+bun run models --aspect 9:16             # video models and $/s   (--image, --speech, --music for the others)
 bun run mcp                              # start the MCP server on stdio
 ```
 
 The CLI has no budget caps, since you run it yourself, but it still writes to the ledger.
 
-## Nodes
-
-| type | takes → gives | |
-|---|---|---|
-| `media.load` | → image, video or audio | a file from `assets/` |
-| `media.fit` | image or video → same | crop, then cover/contain to an exact size |
-| `media.adjust` | image or video → same | brightness, contrast, saturation, gamma, tone-curve presets |
-| `media.text` | image or video + text → same | burn in a headline, price or caption (still ads) |
-| `image.generate` 💲 | text + images → image | reference images keep a character or product the same |
-| `video.generate` 💲 | text + image → video (+ audio) | first/last frame or reference images; sound and speech when `generate_audio` is on |
-| `video.avatar` 💲 | image + text → video + audio | a photo that says exactly your script, lip-synced |
-| `audio.speech` 💲 | text → audio | voiceover in a voice you pick |
-| `audio.music` 💲 | text → audio | a background track |
-
 ## Why it's fast and cheap
 
-- **Results are cached by content.** A node reruns only when its params or upstream change. A paid generation is never repeated by accident. For a new variation, bump `take`.
+- **Results are cached by content.** A node reruns only when its settings or what feeds it change, so a paid generation is never repeated by accident.
 - **Interrupted jobs resume.** Video job ids are saved before polling, so a killed run picks up the same job instead of paying again.
-- **Bad settings fail before spending.** Params are checked against OpenRouter's published model capabilities first.
-- **One ffmpeg pass per render.** Trims, scaling, concat, text and music mix happen in a single command. An unchanged timeline returns the cached render instantly.
-- **Previews are small.** The AI gets ~30 KB JPEG frame strips, not videos.
+- **Bad settings fail before spending.** Settings are checked against the model's published capabilities first.
+- **One ffmpeg pass per render.** Trims, speed, transitions, text and the sound mix happen in a single command; an unchanged timeline returns the cached render at once.
+- **Cheap models first.** Model menus are sorted by price, and `config.json` → `promptModel` picks the small text model behind *Improve prompt*.
 
 ## Layout
 
 ```
-src/app.ts        service layer shared by UI + CLI + MCP (rules, budgets, runs)
+src/app.ts        everything the editor, the CLI and the MCP server can do (rules, budgets, runs)
 src/server.ts     editor web server: JSON API, media with range requests, thumbnails, live events
 src/mcp.ts        MCP server (stdio)
 src/cli.ts        command line
-src/core/         engine, projects, storyboard + verdicts, timeline render, text overlays, previews, ledger
-src/nodes/        node definitions (schema + description + run)
-src/providers/    OpenRouter client (video + image APIs, model capabilities, prices)
-ui/               editor (React + React Flow, bundled by Bun, no build step)
-projects/         one folder per project
-assets/           source media; assets/fonts/ for extra fonts
+src/core/         engine and cache, projects and undo history, timeline timing and render, storyboard, workflows
+src/nodes/        node definitions (settings, description, run)
+src/providers/    OpenRouter client (video, image, speech, music, text; model capabilities and prices)
+ui/               the editor (React + React Flow, bundled by Bun, no build step)
+workflows/        saved workflows
+projects/         one folder per project        (yours; not in git)
+assets/           your media; assets/fonts/ for extra fonts   (yours; not in git)
+docs/ROADMAP.md   what is planned
 ```
-
-## Roadmap
-
-1. ✅ Engine + CLI
-2. ✅ MCP server, timeline (clips, trims, text, music), image generation
-3. ✅ Editor UI foundation: sidebar, canvas, preview, settings, timeline, live updates
-4. ✅ Typed nodes (takes → gives), voiceover, music, talking avatar, text on images, sound track
-5. ✅ Storyboard: the plan (idea, script, shots) lives in the project; you approve or ask for changes per item, and the agent reads that before it spends
-6. Takes and comparison: several takes or models per shot side by side, pick the winner
-7. Still ads: one design exported in several sizes, logo overlay, brand kit (colors, fonts, logo)
-8. Finishing: upscale, grain and grade, captions from speech, crossfades
