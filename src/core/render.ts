@@ -2,6 +2,7 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { canonical, sha } from "./engine.ts";
 import { exec, probe } from "./ffmpeg.ts";
+import { lookFilter } from "./grade.ts";
 import type { Clip, Overlay, Project } from "./project.ts";
 import { renderTextPng } from "./text.ts";
 import { clipTiming, layoutClips } from "./timing.ts";
@@ -184,8 +185,9 @@ export interface RenderOptions {
 
 /**
  * Renders the timeline in a single ffmpeg pass: per-clip trim, speed and fit to the output
- * format, cuts and transitions, text overlays (pre-rendered PNGs with alpha fades), then the mix
- * of the clips' own sound, the sound track and music (lowered while the sound track plays).
+ * format, cuts and transitions, overlays, the whole video's look, text overlays (pre-rendered
+ * PNGs with alpha fades), then the mix of the clips' own sound, the sound track and music
+ * (lowered while the sound track plays).
  * Cached by content: an unchanged timeline returns instantly.
  */
 export async function renderTimeline(
@@ -200,6 +202,8 @@ export async function renderTimeline(
   if (!clips.length) throw new Error("timeline has no clips");
   const total = totalLength(clips);
   const tl = project.timeline;
+  // the whole video's look; only part of the key when there is one, so other renders keep their cache
+  const look = await lookFilter(root, tl.look, { width: W, height: H });
 
   const key = sha(canonical({
     v: RENDER_VERSION, W, H, fps, draft: !!opts.draft,
@@ -208,6 +212,7 @@ export async function renderTimeline(
     texts: tl.texts, clipVolume: tl.clipVolume ?? 1,
     sounds: sounds.map((s) => ({ k: s.key, at: s.start, in: s.in, d: s.duration, v: s.volume })),
     music: tl.music && music ? { ...tl.music, key: music.key } : null,
+    ...(look ? { look: look.key } : {}),
   }));
   const dir = join(root, ".cache", "renders");
   const out = join(dir, `${key}.mp4`);
@@ -308,6 +313,12 @@ export async function renderTimeline(
       overlaySound.push(`oa${k}`);
     }
   });
+
+  // the look of the whole video goes over everything but the texts, so titles stay clean
+  if (look) {
+    fc.push(`[${vLabel}]${look.vf}[vlook]`);
+    vLabel = "vlook";
+  }
 
   for (const [j, t] of tl.texts.entries()) {
     if (t.start >= total) {

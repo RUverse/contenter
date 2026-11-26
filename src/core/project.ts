@@ -1,6 +1,7 @@
 import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { LookSchema, normalizeLook, type Look } from "./grade.ts";
 import { StoryboardSchema } from "./storyboard.ts";
 
 const even = (label: string) => z.number().int().positive().refine((n) => n % 2 === 0, `${label} must be even`);
@@ -100,6 +101,8 @@ export interface Timeline {
   audio?: AudioClip[];
   music?: Music | null;
   clipVolume?: number;
+  /** Colors and film texture for the whole picture, applied when rendering, under the texts. */
+  look?: Look;
 }
 
 /** The scene id that belongs to the music lane (there is only one music item). */
@@ -125,12 +128,15 @@ export const TimelineSchema = z.object({
   audio: z.array(AudioClipSchema).optional().describe("sound track: voiceover and other sounds placed at a time; they may overlap"),
   music: MusicSchema.nullable().optional().describe("one background track, looped/trimmed to the reel length"),
   clipVolume: z.number().min(0).max(2).optional().describe("volume of the clips' own audio (default 1)"),
-}).transform((t): Timeline => {
+  look: LookSchema.nullable().optional()
+    .describe("the look of the whole video: colors (adjust) and film texture (film), applied to the whole picture after clips, transitions and overlays and before texts; null removes it"),
+}).transform(({ look: rawLook, ...t }): Timeline => {
   const taken = new Set<string>([MUSIC_SCENE]);
   const clips = withIds(t.clips, "clip", taken);
   const overlays = t.overlays ? withIds(t.overlays, "over", taken) : undefined;
   const audio = t.audio ? withIds(t.audio, "sound", taken) : undefined;
-  return { ...t, clips, ...(overlays ? { overlays } : {}), ...(audio ? { audio } : {}) } as Timeline;
+  const look = normalizeLook(rawLook);
+  return { ...t, clips, ...(overlays ? { overlays } : {}), ...(audio ? { audio } : {}), ...(look ? { look } : {}) } as Timeline;
 });
 
 export const GraphNodeSchema = z.object({

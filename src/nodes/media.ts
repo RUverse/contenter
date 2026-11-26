@@ -1,9 +1,8 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { exec, filter, kindFromPath, probe } from "../core/ffmpeg.ts";
-import {
-  FILM_BARS, FILM_CONTROL_INFO, FILM_PRESET_IDS, adjustFilter, filmFilter, isLutPath, resolveFilm,
-} from "../core/looks.ts";
+import { AdjustParams, FilmParams } from "../core/grade.ts";
+import { adjustFilter, filmFilter, isLutPath, resolveFilm } from "../core/looks.ts";
 import type { NodeDef } from "../core/types.ts";
 
 // ------------------------------------------------------------------ media.load
@@ -120,24 +119,6 @@ export const fit: NodeDef<z.infer<typeof FitParams>> = {
 
 // ------------------------------------------------------------------ media.adjust
 
-const curvePresets = [
-  "lighter", "darker", "increase_contrast", "linear_contrast", "medium_contrast", "strong_contrast",
-  "vintage", "cross_process", "color_negative", "negative",
-] as const;
-
-const AdjustParams = z.object({
-  brightness: z.number().min(-1).max(1).optional().describe("-1..1, default 0"),
-  contrast: z.number().min(0).max(3).optional().describe("0..3, default 1"),
-  saturation: z.number().min(0).max(3).optional().describe("0..3, default 1 (0 = black and white)"),
-  gamma: z.number().min(0.1).max(10).optional().describe("0.1..10, default 1"),
-  warmth: z.number().min(-1).max(1).optional().describe("white balance: -1 (cooler, bluer) .. 1 (warmer, more orange), default 0"),
-  tint: z.number().min(-1).max(1).optional().describe("-1 (magenta) .. 1 (green), default 0; small values (±0.2) go a long way"),
-  lut: z.string().optional()
-    .describe("a color look file (.cube or .3dl LUT), relative to the project root: luts/<name>.cube (built in) or one of yours in assets/. list_assets lists them (kind \"lut\")"),
-  lut_strength: z.number().min(0).max(1).optional().describe("how much of the LUT to apply, 0..1 (default 1)"),
-  curves: z.enum(curvePresets).optional().describe("optional tone-curve preset applied last"),
-}).strict();
-
 export const adjust: NodeDef<z.infer<typeof AdjustParams>> = {
   type: "media.adjust",
   title: "Adjust colors",
@@ -168,24 +149,6 @@ export const adjust: NodeDef<z.infer<typeof AdjustParams>> = {
 };
 
 // ------------------------------------------------------------------ media.film
-
-const control = (k: keyof typeof FILM_CONTROL_INFO) =>
-  z.number().min(0).max(1).optional().describe(`${FILM_CONTROL_INFO[k].hint}; 0..1, default from the preset`);
-
-const FilmParams = z.object({
-  preset: z.enum(FILM_PRESET_IDS).optional()
-    .describe('starting point: "35mm" (default, subtle), "16mm", "super8" (heavy), "vhs" (tape), or "none" to set each control yourself'),
-  grain: control("grain"),
-  softness: control("softness"),
-  glow: control("glow"),
-  vignette: control("vignette"),
-  flicker: control("flicker"),
-  weave: control("weave"),
-  lofi: control("lofi"),
-  color_bleed: control("color_bleed"),
-  scanlines: control("scanlines"),
-  bars: z.enum(FILM_BARS).optional().describe("black bars for a wider (1.85:1, 2.39:1) or narrower (4:3) frame; default none"),
-}).strict();
 
 export const film: NodeDef<z.infer<typeof FilmParams>> = {
   type: "media.film",

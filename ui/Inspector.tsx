@@ -4,6 +4,7 @@ import {
   MOTIONS, TRANSITIONS, api, mediaUrl, money, secs, type Clip, type JsonSchema, type Lut, type Overlay, type ProjectNode, type Sound, type TextItem,
 } from "./api";
 import { FullPrompt, SaveAsCharacter } from "./libraryForms";
+import { LookInspector, SaveAsField } from "./LookInspector";
 import { ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft } from "./nodeform";
 import { Signature } from "./Sig";
 import {
@@ -24,13 +25,14 @@ export function Inspector() {
   else if (sel?.kind === "text") body = <TextInspector key={`t${sel.index}`} index={sel.index} />;
   else if (sel?.kind === "sound") body = <SoundInspector key={sel.id} id={sel.id} />;
   else if (sel?.kind === "music") body = <MusicInspector />;
+  else if (sel?.kind === "look") body = <LookInspector />;
   return <section className="inspector" aria-label="Settings">{body}</section>;
 }
 
 // ------------------------------------------------------------ small fields
 
 /** Number input that commits on blur / Enter (not per keystroke). Empty = unset (null). */
-function NumberField(props: { label: string; value: unknown; onCommit(v: number | null): void; step?: number; min?: number; max?: number; suffix?: string }) {
+export function NumberField(props: { label: string; value: unknown; onCommit(v: number | null): void; step?: number; min?: number; max?: number; suffix?: string }) {
   const [v, setV] = useState(props.value === undefined || props.value === null ? "" : String(props.value));
   useEffect(() => setV(props.value === undefined || props.value === null ? "" : String(props.value)), [props.value]);
   const commit = () => {
@@ -50,7 +52,7 @@ function NumberField(props: { label: string; value: unknown; onCommit(v: number 
   );
 }
 
-function SelectField(props: {
+export function SelectField(props: {
   label: string; value: unknown; options: (string | number)[]; labels?: Record<string, string>; onChange(v: string | null): void;
   /** Label of the "nothing chosen" option; false = no such option. */
   none?: string | false; wide?: boolean;
@@ -100,9 +102,10 @@ const LABELS: Record<string, string> = {
   saturation: "Color strength", gamma: "Midtones", curves: "Look", at: "Which frame", time: "At second",
   fit_frames: "Crop the start image to the clip's shape", width: "Width", height: "Height", seed: "Seed", take: "Version",
   warmth: "Warmth", tint: "Tint", lut_strength: "LUT strength", preset: "Style", bars: "Black bars",
+  strength: "Strength", save_as: "Save the look as",
   ...Object.fromEntries(FILM_CONTROLS.map((k) => [k, FILM_CONTROL_INFO[k].label])),
 };
-const VALUE_LABELS: Record<string, Record<string, string>> = {
+export const VALUE_LABELS: Record<string, Record<string, string>> = {
   mode: { cover: "Fill the frame (crops)", contain: "Fit inside (adds bars)" },
   at: { last: "The last frame", first: "The first frame", time: "A moment I pick" },
   duration: {},
@@ -142,7 +145,51 @@ function LutField({ value, onChange }: { value: unknown; onChange(v: string | nu
     </>
   );
 }
-const label = (key: string) => LABELS[key] ?? (key.charAt(0).toUpperCase() + key.slice(1)).replace(/_/g, " ");
+export const label = (key: string) => LABELS[key] ?? (key.charAt(0).toUpperCase() + key.slice(1)).replace(/_/g, " ");
+
+/**
+ * The settings of Adjust colors, Film & VHS and Match colors that have their own controls
+ * (sliders, the LUT picker, style presets), shared by those nodes and the look of the whole
+ * video. undefined: the setting uses the plain field.
+ */
+export function lookField(
+  type: string, key: string, schema: JsonSchema, draft: Record<string, unknown>,
+  set: (patch: Record<string, unknown>) => void, node?: ProjectNode,
+): React.ReactNode | undefined {
+  const value = draft[key];
+  if (type === "media.adjust") {
+    if (key === "lut") return <LutField key={key} value={value} onChange={(v) => set({ lut: v, ...(v ? {} : { lut_strength: null }) })} />;
+    if (key === "warmth" || key === "tint") {
+      const v = Number(value ?? 0);
+      return <Slider key={key} label={label(key)} show={signed(v)} value={v} min={-1} max={1} step={0.05} onCommit={(x) => set({ [key]: x === 0 ? null : x })} />;
+    }
+    if (key === "lut_strength") {
+      const v = Number(value ?? 1);
+      return <Slider key={key} label={label(key)} show={pct(v)} value={v} min={0} max={1} step={0.05} onCommit={(x) => set({ [key]: x === 1 ? null : x })} />;
+    }
+  }
+  if (type === "media.film") {
+    if (key === "preset") {
+      // a new style starts from its own values: drop the tweaks made to the old one
+      return <SelectField key={key} label={label(key)} value={value ?? "35mm"} none={false} options={schema.enum ?? []} labels={VALUE_LABELS.preset}
+        onChange={(v) => set({ preset: v, ...Object.fromEntries(FILM_CONTROLS.map((k) => [k, null])) })} />;
+    }
+    if ((FILM_CONTROLS as readonly string[]).includes(key)) {
+      const v = resolveFilm(draft as { preset?: FilmPreset })[key as FilmControl];
+      const own = draft[key] !== undefined && draft[key] !== null;
+      return <Slider key={key} label={label(key)} show={`${pct(v)}${own ? "" : " (style)"}`} value={v} min={0} max={1} step={0.05} onCommit={(x) => set({ [key]: x })} />;
+    }
+    if (key === "bars") return <SelectField key={key} label={label(key)} value={value ?? "none"} none={false} options={[...FILM_BARS]} labels={VALUE_LABELS.bars} onChange={(v) => set({ bars: v === "none" ? null : v })} />;
+  }
+  if (type === "media.match") {
+    if (key === "strength") {
+      const v = Number(value ?? 1);
+      return <Slider key={key} wide label={label(key)} show={pct(v)} value={v} min={0} max={1} step={0.05} onCommit={(x) => set({ strength: x === 1 ? null : x })} />;
+    }
+    if (key === "save_as") return <SaveAsField key={key} label={label(key)} value={value} onCommit={(v) => set({ save_as: v })} node={node} />;
+  }
+  return undefined;
+}
 
 // ------------------------------------------------------------ node
 
@@ -173,30 +220,8 @@ function NodeInspector({ node }: { node: ProjectNode }) {
     const value = draft[key];
     const opts = capabilityOptions(s, node, draft, key);
     const numeric = schema.type === "number" || schema.type === "integer";
-    if (node.type === "media.adjust") {
-      if (key === "lut") return <LutField key={key} value={value} onChange={(v) => set({ lut: v, ...(v ? {} : { lut_strength: null }) })} />;
-      if (key === "warmth" || key === "tint") {
-        const v = Number(value ?? 0);
-        return <Slider key={key} label={label(key)} show={signed(v)} value={v} min={-1} max={1} step={0.05} onCommit={(x) => set({ [key]: x === 0 ? null : x })} />;
-      }
-      if (key === "lut_strength") {
-        const v = Number(value ?? 1);
-        return <Slider key={key} label={label(key)} show={pct(v)} value={v} min={0} max={1} step={0.05} onCommit={(x) => set({ [key]: x === 1 ? null : x })} />;
-      }
-    }
-    if (node.type === "media.film") {
-      if (key === "preset") {
-        // a new style starts from its own values: drop the tweaks made to the old one
-        return <SelectField key={key} label={label(key)} value={value ?? "35mm"} none={false} options={schema.enum ?? []} labels={VALUE_LABELS.preset}
-          onChange={(v) => set({ preset: v, ...Object.fromEntries(FILM_CONTROLS.map((k) => [k, null])) })} />;
-      }
-      if ((FILM_CONTROLS as readonly string[]).includes(key)) {
-        const v = resolveFilm(draft as { preset?: FilmPreset })[key as FilmControl];
-        const own = draft[key] !== undefined && draft[key] !== null;
-        return <Slider key={key} label={label(key)} show={`${pct(v)}${own ? "" : " (style)"}`} value={v} min={0} max={1} step={0.05} onCommit={(x) => set({ [key]: x })} />;
-      }
-      if (key === "bars") return <SelectField key={key} label={label(key)} value={value ?? "none"} none={false} options={[...FILM_BARS]} labels={VALUE_LABELS.bars} onChange={(v) => set({ bars: v === "none" ? null : v })} />;
-    }
+    const look = lookField(node.type, key, schema, draft, set, node);
+    if (look) return look;
     if (opts) {
       const labels = key === "duration" ? Object.fromEntries(opts.map((o) => [String(o), `${o} seconds`])) : undefined;
       return <SelectField key={key} label={label(key)} value={value} options={opts} labels={labels} onChange={(v) => set({ [key]: v === null ? null : numeric ? Number(v) : v })} />;

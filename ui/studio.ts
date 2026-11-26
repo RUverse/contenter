@@ -13,6 +13,7 @@ export type Selection =
   | { kind: "text"; index: number }
   | { kind: "sound"; id: string }
   | { kind: "music" }
+  | { kind: "look" }
   | null;
 
 export type PreviewMode = "timeline" | "selected" | "export";
@@ -120,6 +121,7 @@ export function defaultParams(type: string, format: Format): Record<string, unkn
     case "media.fit": return { width: format.width, height: format.height, mode: "cover" };
     case "media.adjust": return {};
     case "media.film": return { preset: "35mm" };
+    case "media.match": return {};
     case "media.text": return { text: "", position: "top" };
     case "video.frame": return { at: "last" };
     case "video.avatar":
@@ -134,7 +136,7 @@ export function defaultParams(type: string, format: Format): Record<string, unkn
 }
 
 const BASE: Record<string, string> = {
-  "media.fit": "crop", "media.adjust": "adjust", "media.film": "film", "media.text": "text", "image.generate": "image", "video.frame": "frame",
+  "media.fit": "crop", "media.adjust": "adjust", "media.film": "film", "media.match": "match", "media.text": "text", "image.generate": "image", "video.frame": "frame",
   "video.generate": "video", "video.avatar": "talk", "audio.speech": "voice", "audio.music": "music",
 };
 

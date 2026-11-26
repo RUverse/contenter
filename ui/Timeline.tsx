@@ -70,6 +70,7 @@ export async function removeSelected(s: StudioCtx) {
   const tl = s.project.timeline;
   if (!sel || sel.kind === "node") return;
   if (sel.kind === "text") await saveTimeline(s, { texts: tl.texts.filter((_, i) => i !== sel.index) });
+  else if (sel.kind === "look") await saveTimeline(s, { look: null });
   else {
     const id = sel.kind === "music" ? "music" : sel.id; // clip, overlay or sound
     const r = await s.act(() => api.removeTimelineItem(s.project.name, id));
@@ -301,6 +302,8 @@ export function Timeline() {
         <Clock total={total} />
         <button type="button" className="btn ghost small" onClick={() => void splitAtPlayhead(s)} disabled={!tl.clips.length} title="Cut the clip under the playhead in two (S)">Split</button>
         {sel && sel.kind !== "node" && <button type="button" className="btn ghost small" onClick={() => void removeSelected(s)} title="Remove the selected item (Delete)">Delete</button>}
+        <button type="button" className={`btn small look-btn ${sel?.kind === "look" ? "active" : "ghost"}`} onClick={() => s.select({ kind: "look" })}
+          title="Colors and film texture for the whole video">Look of the whole video{tl.look ? <span className="look-on" aria-label="(on)" /> : null}</button>
         <div className="topbar-spacer" />
         <span className="tl-format num">{project.format.width}×{project.format.height}, {project.format.fps} fps</span>
         <button type="button" className="btn ghost small" onClick={fit}>Fit</button>

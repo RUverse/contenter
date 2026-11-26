@@ -8,6 +8,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Studio } from "./app.ts";
 import { ROOT, setupEnv } from "./core/env.ts";
+import { LookSchema } from "./core/grade.ts";
 import { AudioClipSchema, ClipSchema, MusicSchema, OverlaySchema, TextSchema } from "./core/project.ts";
 import { LIBRARY_KINDS, StyleSchema } from "./core/library.ts";
 import { FIX_IDS } from "./core/refusals.ts";
@@ -33,7 +34,7 @@ Work in stages through the project's storyboard, and let the user approve each s
 3. Stills (cents each): one image per shot, on that clip's canvas. list_assets has the user's product and character photos. Link each node to its shot (set_storyboard shot_updates: {id, still: node}), run it, preview it, and wait_for_review. On "changes", read the note, change the node (prompt, settings, or bump take) and run again; the item goes back to the user automatically.
 4. Motion (most of the cost): video.generate with each approved still as firstFrame, or video.avatar when a person must say exact words. Link it as the shot's clip and set it as the timeline clip's node. Give the estimate first. A clip's run is refused while its still isn't approved.
 5. Sound: audio.speech for voiceover (timeline audio), audio.music or an audio asset for music.
-Look (free, any time after motion): to match a period or filmic look, end each clip's chain with media.adjust (warmth, tint, a LUT from list_assets) and then media.film (film grain, glow, VHS…), and point the clip at the last one.
+Look (free, any time after motion): the easy way to grade everything at once is set_timeline look: {adjust: {warmth, tint, lut (from list_assets), lut_strength, …}, film: {preset, grain, glow, …}}, applied to the whole video under the texts. To copy the colors of a reference video, load it with media.load, grab a typical frame with video.frame (at: "time"), and wire it as the reference of media.match on one clip with save_as; then use the saved LUT (assets/luts/<save_as>.cube) as look.adjust.lut. For one clip only, end its chain with media.adjust and then media.film (or media.match) and point the clip at the last one.
 6. Edit: set_timeline (trims, speed, transitions, texts, audio, music), render_reel, preview target "reel", then wait_for_review for the final verdict.
 get_storyboard always says the stage and what is next. Every verdict is tied to exactly what the user saw: when you change a planned shot, a node or the cut, that item waits for the user again.
 Autopilot: only when the user explicitly tells you, in their own words, to go ahead without checking each step (e.g. "go ahead, generate whatever is needed, cap $50"), record it with set_autopilot: the stages they handed over, the total cap, and their words verbatim. Never turn it on because it seems convenient. While it is on, get_storyboard's next lines tell you which items you approve yourself (review with on_autopilot: true, after checking each result with preview); the editor shows those as approved on autopilot, apart from the user's own verdicts. The final cut always goes to the user.
@@ -386,7 +387,7 @@ server.registerTool("wait_for_review", {
 
 server.registerTool("set_timeline", {
   title: "Set timeline",
-  description: "Replace any of: overlays (pictures over the main video: {node, start, in/out or duration}; silent unless volume is set), clips (in order; each may have a title, the node it shows, trims, speed, volume, a transition from the previous clip, a camera move for stills; a clip without a node is an empty slot), texts (overlays), audio (voiceover and other sounds placed at a time), music (a file or an audio node; dips under the audio track), clipVolume. Omitted fields stay unchanged; music=null removes music. Keep clip ids stable: each id is also that clip's canvas.",
+  description: "Replace any of: overlays (pictures over the main video: {node, start, in/out or duration}; silent unless volume is set), clips (in order; each may have a title, the node it shows, trims, speed, volume, a transition from the previous clip, a camera move for stills; a clip without a node is an empty slot), texts (overlays), audio (voiceover and other sounds placed at a time), music (a file or an audio node; dips under the audio track), clipVolume, look (colors and film texture for the whole video, applied under the texts: the same settings as media.adjust and media.film). Omitted fields stay unchanged; music=null and look=null remove them. Keep clip ids stable: each id is also that clip's canvas.",
   inputSchema: {
     project,
     clips: z.array(ClipSchema).optional(),
@@ -395,10 +396,12 @@ server.registerTool("set_timeline", {
     audio: z.array(AudioClipSchema).optional(),
     music: MusicSchema.nullable().optional(),
     clipVolume: z.number().min(0).max(2).optional(),
+    look: LookSchema.nullable().optional()
+      .describe("the look of the whole video, replacing the current one: adjust (as media.adjust) and/or film (as media.film; {} = 35mm). Applied after clips, transitions and overlays, before texts. null removes it"),
   },
   annotations: edit,
 }, handler(async (a) => studio.setTimeline(a.project, {
-  clips: a.clips, overlays: a.overlays, texts: a.texts, audio: a.audio, music: a.music, clipVolume: a.clipVolume,
+  clips: a.clips, overlays: a.overlays, texts: a.texts, audio: a.audio, music: a.music, clipVolume: a.clipVolume, look: a.look,
 })));
 
 // ------------------------------------------------------------ run
