@@ -362,6 +362,46 @@ export async function chat(body: Record<string, unknown>): Promise<{ text: strin
   return { text, cost: res.usage?.cost ?? 0 };
 }
 
+/** A picture in a chat message, for models that see images: content: [{ type: "text", ... }, imagePart(url)]. */
+export const imagePart = (dataUrl: string) => ({ type: "image_url", image_url: { url: dataUrl } }) as const;
+
+/** A chat model from OpenRouter's public list: what it takes (text, image, ...) and its prices in USD per token. */
+export interface TextModel {
+  id: string;
+  name: string;
+  architecture: { input_modalities: string[]; output_modalities: string[] };
+  pricing: { prompt: string; completion: string; image?: string; request?: string };
+  supported_parameters?: string[];
+}
+
+let textModelsMemo: Promise<TextModel[]> | undefined;
+
+export function textModels(cacheRoot = ".cache"): Promise<TextModel[]> {
+  textModelsMemo ??= cachedPublicJson<{ data: TextModel[] }>(`${BASE}/models`, join(cacheRoot, "meta", "text-models.json"))
+    .then((b) => b.data)
+    .catch((e) => { textModelsMemo = undefined; throw e; });
+  return textModelsMemo;
+}
+
+export async function textModel(id: string): Promise<TextModel> {
+  const m = (await textModels()).find((x) => x.id === id);
+  if (!m) throw new Error(`Unknown chat model "${id}" on OpenRouter.`);
+  return m;
+}
+
+/**
+ * What one chat call should cost. Images are counted on the high side: the most a typical
+ * provider bills for an image of that size, or the model's own per-image price if that is more.
+ */
+export function chatPrice(m: TextModel, call: { promptTokens: number; completionTokens: number; images: { width: number; height: number }[] }): number {
+  const prompt = Number(m.pricing.prompt) || 0;
+  const perImage = (w: number, h: number) => Math.max(
+    258, Math.ceil((w * h) / 750), 85 + 170 * Math.ceil(w / 512) * Math.ceil(h / 512),
+  ) * prompt;
+  const images = call.images.reduce((s, i) => s + Math.max(perImage(i.width, i.height), Number(m.pricing.image) || 0), 0);
+  return call.promptTokens * prompt + images + call.completionTokens * (Number(m.pricing.completion) || 0) + (Number(m.pricing.request) || 0);
+}
+
 // ---------------------------------------------------------------- account
 
 /** Checks the saved key with OpenRouter and says how much credit is left. Free. */

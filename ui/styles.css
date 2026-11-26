@@ -910,3 +910,65 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
 .hint.look-note { grid-column: 1 / -1; display: block; }
 .look-inspector .side-heading { margin: 4px 0 -4px; }
 .look-btn.active:hover:not(:disabled) { background: var(--text); }
+
+/* ---- reference analysis */
+
+.copy-open { margin-left: auto; }
+.copy-video { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+.copy-video .board-section-head { margin-bottom: 0; }
+.copy-video > p { max-width: 72ch; }
+.copy-close { margin-left: auto; }
+
+.ref-pick { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ref-videos { list-style: none; margin: 0; padding: 0 0 4px; display: flex; gap: 8px; overflow-x: auto; min-width: 0; flex: 0 1 auto; }
+.ref-video {
+  width: 132px; padding: 4px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--well);
+  display: flex; flex-direction: column; gap: 3px; text-align: left; cursor: pointer; font-size: 11.5px;
+}
+.ref-video:hover { border-color: var(--line); }
+.ref-video.active { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
+.ref-video img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 5px; background: var(--bg); display: block; }
+.ref-video-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ref-pick > .btn { flex: none; }
+
+.ref-summary { display: flex; flex-direction: column; gap: 8px; }
+.ref-summary > p { max-width: 80ch; }
+.take-bar { position: relative; height: 30px; border-radius: 6px; background: var(--well); overflow: hidden; }
+.take-seg { position: absolute; top: 0; bottom: 0; background: var(--raised); }
+.take-seg.odd { background: var(--hover); }
+.take-seg-n { position: absolute; left: 6px; top: 3px; font-size: 11px; color: var(--muted); }
+.mark { position: absolute; }
+.mark.cut { top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); }
+.mark.dissolve { top: 0; bottom: 0; min-width: 2px; background: linear-gradient(90deg, transparent, rgba(237, 237, 240, 0.55), transparent); }
+.mark.fast_move { bottom: 4px; height: 7px; min-width: 3px; border-radius: 2px; background: var(--muted); }
+.ref-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: 12px; }
+.ref-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.swatch { display: inline-block; width: 12px; height: 12px; border-radius: 2px; }
+.swatch.cut { width: 2px; background: var(--text); }
+.swatch.dissolve { background: linear-gradient(90deg, transparent, rgba(237, 237, 240, 0.7), transparent); }
+.swatch.move { height: 7px; background: var(--muted); }
+
+.ref-takes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.ref-take { display: flex; flex-direction: column; gap: 6px; }
+.ref-take-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.ref-take-n { font-weight: 600; }
+.ref-frames { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.ref-frames figure { margin: 0; flex: 0 0 auto; width: 168px; display: flex; flex-direction: column; gap: 2px; }
+.ref-frames img { width: 100%; max-height: 200px; object-fit: contain; border-radius: 6px; background: var(--well); display: block; }
+.ref-frames figcaption { color: var(--faint); font-size: 11px; }
+
+.ref-sound { display: flex; flex-direction: column; gap: 8px; }
+.ref-sound .side-heading { margin: 0; }
+.ref-sound p { max-width: 80ch; }
+.ref-spectrogram { width: 100%; max-width: 760px; border-radius: 6px; display: block; }
+
+.ref-draft { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.ref-draft label { font-weight: 600; }
+.ref-draft label .muted { font-weight: 400; margin-left: 4px; }
+.ref-draft textarea { max-width: 72ch; }
+.ref-draft .hint { max-width: 72ch; }
+
+@media (max-width: 980px) {
+  .ref-pick { flex-direction: column; align-items: stretch; }
+  .ref-frames figure { width: 132px; }
+}

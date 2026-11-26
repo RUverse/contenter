@@ -36,6 +36,10 @@ import { aboutTime, typicalSeconds } from "./core/durations.ts";
 import { duplicateNodeIn, freeNodeId, renameNodeIn } from "./core/nodeops.ts";
 import type { FieldSpec } from "./core/workflow-fields.ts";
 import { Takes } from "./takes.ts";
+import { analyzeVideo } from "./core/analyze.ts";
+import { compareFrames } from "./core/compare.ts";
+import { buildDraftRequest, draftPrice, draftToStoryboard, parseDraftReply } from "./core/reference.ts";
+import { textModel } from "./providers/openrouter.ts";
 
 const ConfigSchema = z.object({
   dailyBudgetUsd: z.number().min(0).default(5),
@@ -43,6 +47,8 @@ const ConfigSchema = z.object({
   dailyBudgetEnabled: z.boolean().default(true),
   /** Text model that polishes prompts ("Improve prompt" in the editor). */
   promptModel: z.string().default("anthropic/claude-haiku-5.5"),
+  /** Model that looks at a reference video's frames and drafts the plan ("Copy a video you like"). Must take images. */
+  visionModel: z.string().default("anthropic/claude-sonnet-5.5"),
 });
 
 /** What a good prompt looks like for each kind of node, for the prompt helper. */
@@ -1832,5 +1838,88 @@ export class Studio {
     }
     const sheet = await contactSheet(media, frames, width);
     return { ...sheet, media: info(media, relative(this.root, media.path)) };
+  }
+
+  // ------------------------------------------------------------ copying a video you like
+
+  /** Takes, cuts and camera moves, frames, loudness and sound of a video (absolute, or relative to this folder). Free; cached per file. */
+  async analyzeMedia(path: string) {
+    return analyzeVideo(this.root, path);
+  }
+
+  /** What drafting a plan from this video costs, before anything is spent. Free. */
+  async estimateReferenceDraft(path: string, opts: { project?: string; model?: string; notes?: string } = {}) {
+    const analysis = await analyzeVideo(this.root, path);
+    const model = await textModel(opts.model ?? (await this.config()).visionModel);
+    const format = opts.project ? (await loadProject(this.root, opts.project)).format : undefined;
+    const req = await buildDraftRequest(this.root, analysis, model, { format, notes: opts.notes });
+    // rounded up, so passing it back as the cap always covers the call
+    return { model: model.id, takes: analysis.takes.length, frames: req.images.length, estimated_cost_usd: Math.ceil(draftPrice(model, req) * 1e4) / 1e4 };
+  }
+
+  /**
+   * Paid (cents): a vision model looks at each take's frames and the measured timings and writes
+   * the storyboard, one shot per take. It replaces the plan, which waits for the user's approval
+   * as usual (undo brings the old one back). `send` is the chat call; tests pass a stub.
+   */
+  async draftFromReference(project: string, path: string, opts: { maxCostUsd: number; model?: string; notes?: string; send?: typeof chat }) {
+    const p = await loadProject(this.root, project);
+    const analysis = await analyzeVideo(this.root, path);
+    const model = await textModel(opts.model ?? (await this.config()).visionModel);
+    const req = await buildDraftRequest(this.root, analysis, model, { format: p.format, notes: opts.notes });
+    const estimate = draftPrice(model, req);
+    if (estimate > opts.maxCostUsd + 1e-9) {
+      throw new Error(`estimated cost ${usd(estimate)} exceeds max_cost_usd ${usd(opts.maxCostUsd)}. Nothing was run.`);
+    }
+    const b = await this.budget();
+    if (b.remaining_usd !== null && estimate > b.remaining_usd + 1e-9) {
+      throw new Error(`daily budget: ${usd(b.spent_today_usd)} spent today of ${usd(b.daily_budget_usd)}; drafting (~${usd(estimate)}) would exceed it. ` +
+        "Nothing was run. The user can raise the daily limit, or switch it off, in the editor's Settings.");
+    }
+    const spending = await this.projectSpending(p.name, p.cap_usd);
+    if (spending.remaining_usd !== null && estimate > spending.remaining_usd + 1e-9) {
+      throw new Error(`This project's spending cap is ${usd(spending.cap_usd ?? 0)}. ${usd(spending.spent_usd)} is spent, so ` +
+        `${usd(spending.remaining_usd)} is left, and drafting would cost about ${usd(estimate)}. Nothing was run.`);
+    }
+    const { text: reply, cost } = await (opts.send ?? chat)(req.body);
+    if (cost > 0) await recordSpend(this.root, { project, node: "storyboard", type: "storyboard.draft", model: model.id, cost });
+    let plan;
+    try {
+      plan = draftToStoryboard(parseDraftReply(reply), analysis);
+    } catch (e) {
+      throw new Error(`${e instanceof Error ? e.message : String(e)} Nothing was changed${cost > 0 ? ` (the attempt cost ${usd(cost)})` : ""}. Try again, or pick another model.`);
+    }
+    const storyboard = await this.setStoryboard(project, plan);
+    return { storyboard, model: model.id, cost_usd: Number(cost.toFixed(4)), estimated_cost_usd: Number(estimate.toFixed(4)) };
+  }
+
+  /**
+   * One picture of frames side by side: node outputs ("reel" for the export) or files, each at a
+   * time, e.g. the reference's frame next to a clip at the same moment. Free.
+   */
+  async compare(project: string, items: { node?: string; path?: string; time?: number; label?: string }[], width = 360) {
+    if (!items.length || items.length > 8) throw new Error("compare 1 to 8 items");
+    const p = await loadProject(this.root, project);
+    const resolved = await Promise.all(items.map(async (it) => {
+      if (!!it.node === !!it.path) throw new Error("each item needs either node or path");
+      let file: string;
+      if (it.path) {
+        file = resolve(this.root, it.path);
+        if (!(await Bun.file(file).exists())) throw new Error(`file not found: ${it.path}`);
+      } else if (it.node === "reel") {
+        file = join(this.root, "output", project, "reel.mp4");
+        if (!(await Bun.file(file).exists())) throw new Error("no reel rendered yet");
+      } else {
+        const node = p.graph.nodes[it.node!];
+        if (!node) throw new Error(`node "${it.node}" not found`);
+        const media = node.type === "media.load"
+          ? await this.sourceMedia(String(node.params?.path))
+          : (await this.engine.status(p.graph, [it.node!]))[0]?.media;
+        if (!media) throw new Error(`"${it.node}" has not been generated yet`);
+        file = media.path;
+      }
+      return { path: file, label: it.label ?? it.node ?? basename(it.path!), ...(it.time !== undefined ? { time: it.time } : {}) };
+    }));
+    return compareFrames(resolved, width);
   }
 }
