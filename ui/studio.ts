@@ -126,6 +126,7 @@ export function defaultParams(type: string, format: Format): Record<string, unkn
     case "video.frame": return { at: "last" };
     case "video.avatar":
       return { model: DEFAULT_AVATAR_MODEL, script: "", voice: "Cassidy (English, female)", resolution: "720p", aspect_ratio: nearestRatio(format, ["9:16", "16:9", "1:1"]) };
+    case "video.recast": return { resolution: "1080P", enhance_realism: true, prompt: "" };
     case "audio.speech": return { model: DEFAULT_SPEECH_MODEL, text: "" };
     case "audio.music": return { model: DEFAULT_MUSIC_MODEL, prompt: "" };
     case "image.generate": return { model: DEFAULT_IMAGE_MODEL, prompt: "", aspect_ratio: ratio };
@@ -137,7 +138,7 @@ export function defaultParams(type: string, format: Format): Record<string, unkn
 
 const BASE: Record<string, string> = {
   "media.fit": "crop", "media.adjust": "adjust", "media.film": "film", "media.match": "match", "media.text": "text", "image.generate": "image", "video.frame": "frame",
-  "video.generate": "video", "video.avatar": "talk", "audio.speech": "voice", "audio.music": "music",
+  "video.generate": "video", "video.avatar": "talk", "video.recast": "recast", "audio.speech": "voice", "audio.music": "music",
 };
 
 export function newNodeId(project: Project, base: string, also: string[] = []): string {
@@ -320,6 +321,7 @@ export const TEXT_FIELD: Record<string, { key: string; label: string; placeholde
   "audio.music": { key: "prompt", label: "Describe the music", placeholder: "Genre, mood, tempo, instruments…", improve: true },
   "audio.speech": { key: "text", label: "What to say", placeholder: "The exact words to speak." },
   "video.avatar": { key: "script", label: "What they say", placeholder: "The exact words the person says." },
+  "video.recast": { key: "prompt", label: "Who becomes whom (optional)", placeholder: "e.g. Only the woman on the left becomes the person in photo 1; everyone else stays as they are." },
   "media.text": { key: "text", label: "Text", placeholder: "Your headline. Enter for a new line." },
 };
 

@@ -1,8 +1,9 @@
 import { mkdir, readdir, rename, rm } from "node:fs/promises";
-import { dirname, extname, join } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
 import { recordDuration } from "./durations.ts";
 import { EditsSchema, keepEdits, splitEdits } from "./edits.ts";
+import { probe } from "./ffmpeg.ts";
 import { recordSpend } from "./ledger.ts";
 import { recordTake } from "./takes.ts";
 import type { Graph, GraphNode, Media, NodeContext, NodeDef } from "./types.ts";
@@ -224,7 +225,7 @@ export class Engine {
     let unknown = false;
     const add = async (d: NodeDef, params: Record<string, unknown>) => {
       if (!d.paid) return;
-      const c = d.estimateCost ? await d.estimateCost(params) : null;
+      const c = d.estimateCost ? await d.estimateCost(params, d === def ? await this.madeInputs(graph, id, chainOf) : undefined) : null;
       if (c == null) unknown = true;
       else usd += c;
     };
@@ -237,6 +238,27 @@ export class Engine {
       await add(this.editor!, edits[i]!);
     }
     return { usd, unknown, made: false };
+  }
+
+  /**
+   * The outputs already made for a node's inputs (a loaded file counts: reading it is free), so a
+   * price that follows an input, such as a source video's length, can be estimated before running.
+   */
+  private async madeInputs(graph: Graph, id: string, chainOf: (id: string) => Promise<string[]>): Promise<Record<string, Media>> {
+    const out: Record<string, Media> = {};
+    for (const [name, up] of Object.entries(graph.nodes[id]?.inputs ?? {})) {
+      try {
+        const node = graph.nodes[up]!;
+        const d = this.def(node.type);
+        const media = d.cache === false && !Object.keys(node.inputs ?? {}).length && node.type === "media.load"
+          ? await probe(resolve(String(node.params?.path ?? "")))
+          : await this.readCached((await chainOf(up)).at(-1)!);
+        if (media) out[name] = media;
+      } catch {
+        // not made yet, or missing: the estimate goes without it
+      }
+    }
+    return out;
   }
 
   /** What generating one node costs now (its own parts not made yet, not what feeds it). null = can't tell. */

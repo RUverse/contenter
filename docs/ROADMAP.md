@@ -5,7 +5,7 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 ## Done
 
 - Engine with content-addressed caching, resumable video jobs, spending ledger and a daily budget
-- Nodes: your media, text/image → image, text/image → video, talking photo, voiceover, music, crop & resize, adjust colors (with warmth, tint and LUTs), film & VHS look, match colors, add text, grab frame
+- Nodes: your media, text/image → image, text/image → video, talking photo, recast, voiceover, music, crop & resize, adjust colors (with warmth, tint and LUTs), film & VHS look, match colors, add text, grab frame
 - Timeline: clips with trim, speed, volume, transitions and camera moves on stills; an overlay lane for cutaways over a talking clip; text; a sound track; music that ducks under speech; split, reorder, undo and redo
 - A canvas per clip, with shared nodes for things several clips use
 - Live preview of the timeline; full-quality export
@@ -14,6 +14,7 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 - Improve prompt, model menus sorted by price that hide models a node can't use
 - Settings: providers and their keys, how to connect an agent, the daily limit
 - A second provider next to OpenRouter: Kling's own API for the Kling video models
+- fal.ai as a third provider, for Recast: swap the people in an existing video for a character or anyone in a photo (MiniMax H3 Max Recast, the model behind ElevenLabs' and similar to Higgsfield's Recast)
 - Looks: LUTs with warmth and tint, a Film & VHS node, one look for the whole video, and Match colors, which makes a LUT from a reference frame
 - Library of styles, prompt snippets and characters, used through tokens in any prompt
 - Takes: every paid version kept; more tries or other models without changing the node; pick one for free
@@ -66,7 +67,7 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 ## Later
 
 **More ways to generate**
-- More direct providers (fal.ai, Replicate, a local ComfyUI or Ollama) behind the same nodes, so a node can use whichever is cheapest; and the rest of Kling's API (Kling 4.0, 2.6 with sound, lip sync, avatar)
+- More direct providers (more of fal.ai's models, Replicate, a local ComfyUI or Ollama) behind the same nodes, so a node can use whichever is cheapest; and the rest of Kling's API (Kling 4.0, 2.6 with sound, lip sync, avatar)
 - Lip sync node (video + audio → video), upscale and frame interpolation nodes, background removal, video → video restyle
 - A text node (script writer, describe an image) so prompts can flow between nodes
 - A sound-effects node, once a sound-effects model is on OpenRouter (today effects come from the video models' own sound)

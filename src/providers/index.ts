@@ -1,4 +1,5 @@
 import { secretHint } from "../core/secrets.ts";
+import { testFal } from "./fal.ts";
 import { KLING_MODELS, klingConnected, testKling } from "./kling.ts";
 import { testOpenRouter, videoModel as openrouterVideoModel, videoModels as openrouterVideoModels, type VideoModel } from "./openrouter.ts";
 
@@ -38,6 +39,16 @@ export const PROVIDERS: Provider[] = [
     keyUrl: "https://kling.ai/dev/api-key",
     pricingUrl: "https://kling.ai/dev/pricing",
     test: testKling,
+  },
+  {
+    id: "fal",
+    name: "fal.ai",
+    secret: "FAL_KEY",
+    about: "Models OpenRouter doesn't offer: MiniMax H3 Max Recast, which swaps the people in a video for the people in your photos (the Recast node), keeping the moves, camera and sound.",
+    billing: "Pay as you go from credit you top up. Recast: $0.17/s of video at 1080p ($0.085 at 768p), plus about $0.15 per second of source video.",
+    keyUrl: "https://fal.ai/dashboard/keys",
+    pricingUrl: "https://fal.ai/pricing",
+    test: testFal,
   },
 ];
 

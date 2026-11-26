@@ -76,6 +76,7 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 | Text → Image, Image → Image | `image.generate` 💲 | text + images → image | up to 8 reference images keep a person or product the same (a character's sheet, a product, a place), or are edited |
 | Text → Video, Image → Video | `video.generate` 💲 | text + image → video (+ sound) | start and end images; the card says *with sound* or *silent*, and the model menu says which models can make sound |
 | Talking photo | `video.avatar` 💲 | image + text → video + audio | a photo says exactly your script, lip-synced |
+| Recast | `video.recast` 💲 | video + image + text → video + audio | swaps the people in a video (5-30 s) for the people in your photos, one photo per person, keeping the moves, camera, cuts and sound; the prompt says who becomes whom. Needs the fal.ai key |
 | Voiceover | `audio.speech` 💲 | text → audio | a voice you pick reads your text |
 | Music | `audio.music` 💲 | text → audio | a background track |
 | Crop & resize | `media.fit` | image or video → same | vertical, square, wide, or any size |
@@ -103,10 +104,11 @@ A workflow is a JSON file in `workflows/`: a project's nodes, timeline and layou
 |---|---|---|
 | **OpenRouter** (needed) | every node: images, video, voices, music, the prompt helper | pay as you go from credit you top up |
 | **Kling, direct** (optional) | Kling 4.0 Flash (up to 20 s, always with sound, up to 9 reference images, write `@image_1` in the prompt to point at one) and Kling 2.5 Turbo (animates a start image) | prepaid packs of units that expire: trial packs from $9 for 30 days, standard packs from $500 for 180 days |
+| **fal.ai** (optional) | the *Recast* node: MiniMax H3 Max Recast, the model behind ElevenLabs' Recast. A video (5-30 s, no shot over 15 s) and one photo per new person give back the same video with those people in it, keeping the moves, camera, cuts and sound | pay as you go from credit you top up: $0.17 a second at 1080p ($0.085 at 768p), plus about $0.15 per second of source video |
 
-Going direct is about which models you can reach, not about price. In November 2026 a second of 720p video cost $0.03 with the cheapest models on OpenRouter (Veo 3.1 Lite, Grok Imagine Video 1.5 Lite), $0.042 with Kling 2.5 Turbo and $0.094 with Kling 4.0 Flash at Kling's list prices. Settings shows the current comparison. A direct provider's models appear in the model menus once its key is saved, marked *direct*.
+Going direct is about which models you can reach, not about price. In November 2026 a second of 720p video cost $0.03 with the cheapest models on OpenRouter (Veo 3.1 Lite, Grok Imagine Video 1.5 Lite), $0.042 with Kling 2.5 Turbo and $0.094 with Kling 4.0 Flash at Kling's list prices. Settings shows the current comparison. A direct provider's models appear in the model menus once its key is saved, marked *direct*. fal.ai adds a node instead of models: *Recast* (Add → Video), for swapping a person in a video you already have, such as a library character into a dance clip.
 
-A provider is a small driver: an entry in `src/providers/index.ts` (name, key, a free connection check) and, for video, three functions in the shape of `src/providers/kling.ts`: start a job, report on it, download the result.
+A provider is a small driver: an entry in `src/providers/index.ts` (name, key, a free connection check) and, for video, three functions in the shape of `src/providers/kling.ts` or `src/providers/fal.ts`: start a job, report on it, download the result.
 
 ## Let your AI agent do it (MCP)
 
@@ -196,7 +198,7 @@ src/mcp.ts        MCP server (stdio)
 src/cli.ts        command line
 src/core/         engine and cache, projects and undo history, timeline timing and render, storyboard, workflows
 src/nodes/        node definitions (settings, description, run)
-src/providers/    providers and their keys: OpenRouter (video, image, speech, music, text; capabilities and prices) and Kling direct (video)
+src/providers/    providers and their keys: OpenRouter (video, image, speech, music, text; capabilities and prices), Kling direct (video) and fal.ai (Recast)
 ui/               the editor (React + React Flow, bundled by Bun, no build step)
 workflows/        saved workflows
 luts/             built-in color looks (.cube) and the script that makes them

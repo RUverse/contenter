@@ -452,6 +452,7 @@ const CHIPS: Record<string, [string, string][]> = {
   "image.generate": [["aspect_ratio", "Shape"]],
   "video.generate": [["duration", "Length"], ["aspect_ratio", "Shape"]],
   "video.avatar": [["voice", "Voice"]],
+  "video.recast": [["resolution", "Quality"]],
   "audio.speech": [["voice", "Voice"]],
   "video.frame": [["at", "Which frame"]],
   "media.fit": [["mode", "Fill or fit"]],

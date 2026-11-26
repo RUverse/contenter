@@ -79,8 +79,11 @@ export interface NodeDef<P = any> {
    * can be added and filled in; it is true when the node is about to run.
    */
   validate?(params: P, inputs: Record<string, string>, running: boolean): Promise<void> | void;
-  /** Best-effort USD estimate; null when unknown. */
-  estimateCost?(params: P): Promise<number | null> | number | null;
+  /**
+   * Best-effort USD estimate; null when unknown. `inputs`: what is already made upstream (when
+   * known), for prices that follow an input, e.g. the length of a source video.
+   */
+  estimateCost?(params: P, inputs?: Record<string, Media>): Promise<number | null> | number | null;
   run(params: P, inputs: Record<string, Media>, ctx: NodeContext): Promise<Media>;
 }
 
