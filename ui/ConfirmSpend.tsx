@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { money, type Estimate } from "./api";
+import { SpendWarnings } from "./Failure";
 
 /**
  * A run button that never spends on a single click: free runs go straight through, paid runs
@@ -16,9 +17,9 @@ export function ConfirmSpend(props: {
   const [confirming, setConfirming] = useState(false);
   useEffect(() => {
     if (!confirming) return;
-    const t = setTimeout(() => setConfirming(false), 6000);
+    const t = setTimeout(() => setConfirming(false), props.estimate?.warnings?.length ? 20000 : 6000);
     return () => clearTimeout(t);
-  }, [confirming]);
+  }, [confirming, props.estimate?.warnings?.length]);
   useEffect(() => setConfirming(false), [props.estimate?.estimated_cost_usd]);
 
   const est = props.estimate;
@@ -34,6 +35,7 @@ export function ConfirmSpend(props: {
           Spend {priceText}
         </button>
         <button type="button" className="btn ghost" onClick={() => setConfirming(false)}>Cancel</button>
+        <SpendWarnings warnings={est?.warnings} pop />
       </span>
     );
   }

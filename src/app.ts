@@ -16,6 +16,9 @@ import {
   ShotSchema, StoryboardSchema, planKey, viewStoryboard, type NodeFacts, type Review, type Storyboard, type StoryboardView,
 } from "./core/storyboard.ts";
 import { checkLut, isLutPath } from "./core/looks.ts";
+import { applyFix, describeFailure, preflight, type FailureView, type Warning } from "./core/fixes.ts";
+import type { FixId } from "./core/refusals.ts";
+import { noteTexts } from "./providers/notes.ts";
 import { fontExists } from "./core/text.ts";
 import type { DataKind, GraphNode, Media, MediaKind } from "./core/types.ts";
 import { registry } from "./nodes/index.ts";
@@ -94,6 +97,10 @@ export interface RunState {
   outputs: Record<string, OutputInfo>;
   reel?: { file: string; duration: number; cached: boolean };
   errors: Record<string, string>;
+  /** Each failed node's error explained, with fixes, as soon as it fails. */
+  failures: Record<string, FailureView>;
+  /** What will probably be refused, said before spending. */
+  warnings: Warning[];
   log: string[];
   promise: Promise<void>;
 }
@@ -312,6 +319,7 @@ export class Studio {
             .filter(([, v]) => v != null));
           return {
             id: m.id,
+            ...noteTexts(m.id),
             takes: ["text", ...(m.supported_frame_images?.length ? ["image"] : [])],
             gives: ["video", ...(m.generate_audio ? ["audio"] : [])],
             aspect_ratios: m.supported_aspect_ratios,
@@ -343,6 +351,7 @@ export class Studio {
         const sp = m.supported_parameters;
         return {
           id: m.id,
+          ...noteTexts(m.id),
           takes: ["text", ...(sp.input_references?.type === "range" && sp.input_references.max > 0 ? ["image"] : [])],
           gives: ["image"],
           aspect_ratios: sp.aspect_ratio?.type === "enum" ? sp.aspect_ratio.values : undefined,
@@ -636,9 +645,26 @@ export class Studio {
     return { shape, signature };
   }
 
-  /** Why a node's last run failed, kept until the node changes or runs fine. */
-  private nodeErrors = new Map<string, { sig: string; message: string }>();
-  private static sig = (n: GraphNode) => canonical([n.params ?? {}, n.inputs ?? {}]);
+  /**
+   * Nodes whose last run failed and that are still as they were then (same settings, same inputs),
+   * with the error explained and the fixes that fit. Read from disk, so they survive a restart and
+   * show runs made by the agent or the CLI.
+   */
+  private async failures(p: Project): Promise<Map<string, FailureView>> {
+    const errors = await this.engine.readErrors(p.name);
+    const ids = Object.keys(errors).filter((id) => p.graph.nodes[id]);
+    const out = new Map<string, FailureView>();
+    if (!ids.length) return out;
+    const keyOf = this.engine.keys(p.graph);
+    await Promise.all((await this.engine.status(p.graph, ids)).map(async (s) => {
+      // it has a result now (made here, or found in the cache): the error is done with
+      if (s.cached) return void this.engine.clearError(p.name, s.id).catch(() => {});
+      // a changed node keeps its error file: undoing the change brings the same request, and the error, back
+      if (s.running || (await keyOf(s.id).catch(() => null)) !== errors[s.id]!.key) return;
+      out.set(s.id, await describeFailure(p.graph, s.id, errors[s.id]!.message));
+    }));
+    return out;
+  }
 
   /** Where every clip sits on the timeline, using planned lengths for clips that don't exist yet. */
   /**
@@ -799,19 +825,42 @@ export class Studio {
     });
   }
 
+  /**
+   * Applies a fix offered on a node that didn't work (see failures): remake its start image, switch
+   * its model, ask for sound effects only, turn its sound off, or try again. Only edits the graph,
+   * like any other edit (undo takes it back); generating again is a separate, priced step.
+   */
+  async applyFix(project: string, id: string, fix: FixId, opts: { model?: string } = {}) {
+    const done = await this.mutate(project, async (p) => {
+      const r = await applyFix(p.graph, id, fix, opts);
+      this.engine.check(p.graph, Object.keys(p.graph.nodes));
+      for (const c of r.changed) {
+        const n = p.graph.nodes[c]!;
+        await registry[n.type]!.validate?.((n.params ?? {}) as never, n.inputs ?? {}, false);
+      }
+      return r;
+    });
+    const est = await this.estimate(project, [id]).catch(() => null);
+    return {
+      fix, ...done,
+      ...(est ? { estimate: { will_run: est.will_run, estimated_cost_usd: est.estimated_cost_usd, ...(est.warnings ? { warnings: est.warnings } : {}) } } : {}),
+    };
+  }
+
   async getProject(name: string) {
     const p = await loadProject(this.root, name);
     const ids = Object.keys(p.graph.nodes);
     const statuses = await this.statuses(p, ids);
     const { shape, signature } = this.shapes(p, statuses);
     const keyOf = this.engine.keys(p.graph);
+    const failures = await this.failures(p);
     const nodes = await Promise.all(statuses.map(async (s) => {
       const n = p.graph.nodes[s.id]!;
       const def = registry[n.type];
       if (s.cached && s.media && def && def.cache !== false) void this.rememberResult(p, s.id, s.media, keyOf);
       const status = n.type === "media.load" ? (s.media ? "source" : "empty")
         : def?.cache === false ? "source" : s.cached ? "ready" : s.running ? "running" : "not run";
-      const err = this.nodeErrors.get(`${name}/${s.id}`);
+      const failure = failures.get(s.id);
       // library tokens filled in; an unknown one is this node's error until it is fixed
       const filled = await this.engine.paramsOf(n).then((params) => ({ params }), (e: Error) => ({ params: n.params ?? {}, error: e.message }));
       return {
@@ -820,7 +869,7 @@ export class Studio {
         ...(n.scene ? { scene: n.scene } : {}),
         kind: shape(s.id).kind, ...signature(s.id),
         ...(s.media ? { output: info(s.media, relative(this.root, s.media.path)) } : {}),
-        ...(err && status !== "ready" && err.sig === Studio.sig(n) ? { error: err.message } : "error" in filled ? { error: filled.error } : {}),
+        ...(failure && status === "not run" ? { error: failure.detail, failure } : "error" in filled ? { error: filled.error } : {}),
         ...(await this.previousResult(p, s.id, status)),
         // what generating this one node costs (not counting what feeds it); null = can't tell yet
         ...(def?.paid && status === "not run"
@@ -834,7 +883,7 @@ export class Studio {
       name: p.name,
       title: p.title ?? p.name,
       format: p.format,
-      storyboard: await this.storyboardView(p, statuses),
+      storyboard: await this.storyboardView(p, statuses, failures),
       nodes,
       timeline: p.timeline,
       layout,
@@ -1120,7 +1169,7 @@ export class Studio {
     return { key: await h, file };
   }
 
-  private async storyboardView(p: Project, statuses?: NodeStatus[]): Promise<StoryboardView | null> {
+  private async storyboardView(p: Project, statuses?: NodeStatus[], failures?: Map<string, FailureView>): Promise<StoryboardView | null> {
     const sb = p.storyboard;
     if (!sb) return null;
     const linked = [...new Set(sb.shots.flatMap((s) => [s.still, s.clip]).filter((x): x is string => !!x && !!p.graph.nodes[x]))];
@@ -1132,7 +1181,37 @@ export class Studio {
       const key = m ? await keyOf(id).catch(() => null) : null;
       facts.set(id, { exists: true, key, ...(m ? { file: m.path, kind: m.kind } : {}) });
     }));
-    return viewStoryboard(sb, (id) => facts.get(id) ?? { exists: false, key: null }, await this.reelFacts(p.name));
+    const view = viewStoryboard(sb, (id) => facts.get(id) ?? { exists: false, key: null }, await this.reelFacts(p.name));
+    return this.withFailures(p, view, failures ?? await this.failures(p));
+  }
+
+  /** A shot's still or clip that isn't there because it, or a node it is made from, didn't work: says so, with the fixes. */
+  private withFailures(p: Project, view: StoryboardView, failures: Map<string, FailureView>): StoryboardView {
+    if (!failures.size) return view;
+    const nearest = (id: string) => {
+      const seen = new Set<string>();
+      const queue = [id];
+      while (queue.length) {
+        const at = queue.shift()!;
+        if (seen.has(at)) continue;
+        seen.add(at);
+        const f = failures.get(at);
+        if (f) return { node: at, ...f };
+        queue.push(...Object.values(p.graph.nodes[at]?.inputs ?? {}));
+      }
+      return null;
+    };
+    for (const shot of view.shots) {
+      for (const [which, step] of [["still", shot.still], ["clip", shot.clip]] as const) {
+        if (!step?.node || step.file) continue;
+        const f = nearest(step.node);
+        if (!f) continue;
+        (step as typeof step & { failure?: unknown }).failure = f;
+        view.next.push(`${shot.id} ${which}: "${f.node}" didn't work: ${f.title}` +
+          (f.fixes.length ? ` Fixes (apply_fix): ${f.fixes.map((x) => x.model ? `${x.id} (model ${x.model})` : x.id).join(", ")}.` : ` ${f.hint ?? ""}`));
+      }
+    }
+    return view;
   }
 
   async getStoryboard(project: string) {
@@ -1282,7 +1361,8 @@ export class Studio {
     const p = await loadProject(this.root, project);
     const targets = nodes?.length ? nodes : this.defaultTargets(p);
     const plan = await this.engine.plan(p.graph, targets);
-    return { targets, ...this.planInfo(plan), budget: await this.budget() };
+    const warnings = preflight(p.graph, plan.toRun);
+    return { targets, ...this.planInfo(plan), ...(warnings.length ? { warnings } : {}), budget: await this.budget() };
   }
 
   private planInfo(plan: Plan) {
@@ -1333,8 +1413,8 @@ export class Studio {
     const run: RunState = {
       id: `run_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       project, kind: opts.render ? "reel" : "nodes", targets, status: "running",
-      startedAt: Date.now(), estimate: plan.estimate, spent: 0, outputs: {}, errors: {}, log: [],
-      promise: Promise.resolve(),
+      startedAt: Date.now(), estimate: plan.estimate, spent: 0, outputs: {}, errors: {}, failures: {},
+      warnings: preflight(p.graph, plan.toRun), log: [], promise: Promise.resolve(),
     };
     const log = (m: string) => {
       run.log.push(m);
@@ -1342,17 +1422,23 @@ export class Studio {
       this.emitRun(run);
     };
     log(`plan: ${plan.toRun.length} to run, ${plan.cached.length} cached, est. ${usd(plan.estimate)}`);
+    for (const w of run.warnings) log(`warning [${w.node}]: ${w.text}`);
 
     run.promise = (async () => {
       try {
-        const res = await this.engine.run(p.graph, targets, { project, log });
+        // a node that fails says so at once (the engine has saved it for the editor), while the rest goes on
+        const explaining: Promise<void>[] = [];
+        const onNodeError = (id: string, message: string) => {
+          run.errors[id] = message;
+          this.emitRun(run);
+          explaining.push(describeFailure(p.graph, id, message).then((f) => { run.failures[id] = f; this.emitRun(run); }, () => {}));
+        };
+        const res = await this.engine.run(p.graph, targets, { project, log, onNodeError });
+        await Promise.all(explaining);
         run.spent = res.spent;
-        Object.assign(run.errors, res.errors);
-        for (const t of targets) {
-          const n = p.graph.nodes[t];
-          if (res.errors[t] && n) this.nodeErrors.set(`${project}/${t}`, { sig: Studio.sig(n), message: res.errors[t]! });
-          else this.nodeErrors.delete(`${project}/${t}`);
-        }
+        // a target that failed because of a node before it: that node's error says it already
+        const said = new Set(Object.values(run.errors));
+        for (const [t, e] of Object.entries(res.errors)) if (!said.has(e)) run.errors[t] = e;
         const outDir = join(this.root, "output", project);
         await mkdir(outDir, { recursive: true });
         for (const [id, m] of Object.entries(res.media)) {
@@ -1418,8 +1504,13 @@ export class Studio {
       outputs: run.outputs,
       ...(run.reel ? { reel: run.reel } : {}),
       ...(Object.keys(run.errors).length ? { errors: run.errors } : {}),
+      ...(Object.keys(run.failures).length ? { failures: run.failures } : {}),
+      ...(run.warnings.length ? { warnings: run.warnings } : {}),
       log_tail: run.log.slice(-12),
       ...(run.status === "running" ? { hint: "still running; call get_run again (nothing is lost if you wait)" } : {}),
+      ...(Object.keys(run.failures).length && run.status !== "running"
+        ? { next: "failures explains what didn't work. apply_fix applies one of its fixes (free, undoable); then estimate and run again." }
+        : {}),
     };
   }
 

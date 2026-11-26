@@ -41,8 +41,10 @@ export interface ProjectNode {
     /** Whether going back to the settings that made it would make it current again. */
     restorable: boolean;
   };
-  /** Why its last run failed. */
+  /** Why its last run failed: the provider's words. */
   error?: string;
+  /** The same, explained, with the fixes that fit (while it is still as it was when it failed). */
+  failure?: Failure;
   /** What generating it costs, when it is paid and not generated yet (null = unknown). */
   cost?: number | null;
 }
@@ -99,7 +101,11 @@ export type Stage = "plan" | "stills" | "motion" | "edit" | "done";
 /** todo: nothing to look at yet; waiting: ready for the user; approved / changes: the user's verdict on what is there now. */
 export type ReviewState = "todo" | "waiting" | "approved" | "changes";
 export interface ItemView { state: ReviewState; note?: string; lastNote?: string; by?: "editor" | "agent" }
-export interface StepView extends ItemView { node?: string; file?: string; kind?: Kind }
+export interface StepView extends ItemView {
+  node?: string; file?: string; kind?: Kind;
+  /** It isn't there because it, or a node it is made from (`failure.node`), didn't work. */
+  failure?: Failure & { node: string };
+}
 export interface ShotView {
   id: string; seen: string; said?: string; onScreen?: string; seconds?: number; stillOnly?: boolean;
   still: StepView; clip?: StepView;
@@ -182,8 +188,26 @@ export interface Estimate {
   cached: string[];
   estimated_cost_usd: number;
   unknown_cost_nodes?: string[];
+  /** What the models will probably refuse. Never blocks. */
+  warnings?: RunWarning[];
   budget: Budget;
 }
+
+export type FixId = "remake_start_image" | "switch_video_model" | "sound_effects_only" | "turn_off_sound" | "try_again";
+/** A one-click change offered on a node that didn't work. `model`: where switch_video_model moves to. */
+export interface Fix { id: FixId; label: string; note?: string; /** A side effect, always shown. */ caution?: string; model?: string }
+/** Why a node didn't work, in plain words, and what may fix it. */
+export interface Failure {
+  code: string;
+  title: string;
+  hint?: string;
+  /** The provider's own words. */
+  detail: string;
+  fixes: Fix[];
+  /** Turned down before any work was done, so nothing was charged. */
+  free?: boolean;
+}
+export interface RunWarning { node: string; rule: string; text: string }
 
 export interface RunSummary {
   run_id: string;
@@ -195,6 +219,9 @@ export interface RunSummary {
   outputs: Record<string, OutputInfo>;
   reel?: { file: string; duration: number; cached: boolean };
   errors?: Record<string, string>;
+  /** Each failed node's error explained, as soon as it fails. */
+  failures?: Record<string, Failure>;
+  warnings?: RunWarning[];
   log_tail: string[];
 }
 
@@ -213,6 +240,8 @@ export interface VideoModel {
   provider?: string;
   name?: string;
   usd_per_second_no_audio: Record<string, number> | string;
+  /** What is known to make it refuse a request. */
+  notes?: string[];
 }
 
 export interface ImageModel {
@@ -222,6 +251,7 @@ export interface ImageModel {
   max_references: number;
   seed: boolean;
   usd_per_image: number | string;
+  notes?: string[];
 }
 
 export interface SpeechModel { id: string; voices: string[]; usd_per_1000_characters: number }
@@ -309,6 +339,10 @@ export const api = {
   estimate: (project: string, nodes?: string[]) => call<Estimate>("POST", `${P(project)}/estimate`, { nodes }),
   run: (project: string, body: { nodes?: string[]; render?: boolean; maxCostUsd: number; allowUnknownCost?: boolean }) =>
     call<RunSummary>("POST", `${P(project)}/run`, body),
+  /** Applies a fix offered on a node that didn't work. Only edits; generating again is a separate, priced step. */
+  applyFix: (project: string, id: string, fix: FixId, model?: string) =>
+    call<{ fix: FixId; changed: string[]; message: string; estimate?: { will_run: string[]; estimated_cost_usd: number; warnings?: RunWarning[] } }>(
+      "POST", `${P(project)}/nodes/${encodeURIComponent(id)}/fix`, { fix, ...(model ? { model } : {}) }),
   nodeTypes: () => call<NodeType[]>("GET", "/api/node-types"),
   videoModels: () => call<VideoModel[]>("GET", "/api/models?kind=video"),
   imageModels: () => call<ImageModel[]>("GET", "/api/models?kind=image"),

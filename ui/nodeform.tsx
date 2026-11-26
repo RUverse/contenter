@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, money, thumbUrl, type Estimate, type Kind, type ProjectNode } from "./api";
 import { SaveToLibrary, usePromptTarget } from "./libraryForms";
 import { TEXT_FIELD, coerceForModel, modelOptions, useStudio } from "./studio";
+import { FailureNote, ModelNotes, SpendWarnings } from "./Failure";
 
 /** Unsaved edits per node, so Generate can wait for them: what runs is always what is on screen. */
 const unsaved = new Map<string, Set<() => Promise<void>>>();
@@ -87,7 +88,7 @@ export function RunButton({ node, small }: { node: ProjectNode; small?: boolean 
   useEffect(() => { setEstimate(null); setProblem(null); }, [key]);
   useEffect(() => {
     if (!estimate) return;
-    const t = setTimeout(() => setEstimate(null), 8000);
+    const t = setTimeout(() => setEstimate(null), estimate.warnings?.length ? 20000 : 8000);
     return () => clearTimeout(t);
   }, [estimate]);
 
@@ -123,6 +124,7 @@ export function RunButton({ node, small }: { node: ProjectNode; small?: boolean 
         </button>
         <button type="button" className={`${size} ghost`} onClick={() => setEstimate(null)}>Cancel</button>
         {others > 0 && <span className="hint">includes {others} earlier {others === 1 ? "step" : "steps"}</span>}
+        <SpendWarnings warnings={estimate.warnings} />
       </span>
     );
   }
@@ -132,7 +134,9 @@ export function RunButton({ node, small }: { node: ProjectNode; small?: boolean 
         {def.paid ? (node.previous ? "Generate again" : "Generate") : "Run"}
         {def.paid && node.cost ? <span className="price num">~{money(node.cost)}</span> : null}
       </button>
-      {(problem ?? node.error) && <span className="field-error" role="alert">{problem ?? node.error}</span>}
+      {problem ? <span className="field-error" role="alert">{problem}</span>
+        : node.failure ? <FailureNote node={node.id} failure={node.failure} compact={small} />
+        : node.error ? <span className="field-error" role="alert">{node.error}</span> : null}
     </span>
   );
 }
@@ -145,10 +149,12 @@ export function ModelSelect({ node, form, compact }: { node: ProjectNode; form: 
   const fits = options.filter((o) => !o.blocked);
   const rest = options.filter((o) => o.blocked);
   const label = (o: (typeof options)[number]) => (compact ? `${o.label}${o.price ? `  ${o.price}` : ""}` : `${o.label}${o.price ? `  (${o.price})` : ""}`);
-  return (
+  const notes = (node.type === "video.generate" ? s.videoModels : node.type === "image.generate" ? s.imageModels : [])
+    .find((m) => m.id === form.draft.model)?.notes;
+  const select = (
     <select
       className={compact ? "chip-select nodrag" : undefined}
-      aria-label="Model" title="Model"
+      aria-label="Model" title={compact && notes ? `Model. ${notes.join(" ")}` : "Model"}
       value={String(form.draft.model ?? "")}
       onChange={(e) => form.set({ model: e.target.value, ...coerceForModel(s, node.type, form.draft, e.target.value) })}
     >
@@ -160,6 +166,7 @@ export function ModelSelect({ node, form, compact }: { node: ProjectNode; form: 
       ) : fits.map((o) => <option key={o.id} value={o.id}>{label(o)}</option>)}
     </select>
   );
+  return compact ? select : <>{select}<ModelNotes notes={notes} /></>;
 }
 
 /** The node's words: a prompt, a script or a headline. Prompts can be polished by a text model for a fraction of a cent. */

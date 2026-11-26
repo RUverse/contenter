@@ -92,12 +92,17 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
       const img: Media | undefined = inputs[input];
       if (!img) return undefined;
       if (!m.supported_frame_images?.includes(frameType)) throw new Error(`${m.id} does not support ${frameType}`);
-      if (!p.aspect_ratio) return img.path;
+      // some models only accept an image exactly as their maker's image model made it, so say which happened
+      const asIs = () => {
+        ctx.log(`${input} sent unmodified (${img.width}x${img.height})`);
+        return img.path;
+      };
+      if (!p.aspect_ratio) return asIs();
       const [aw, ah] = p.aspect_ratio.split(":").map(Number) as [number, number];
-      if (!aw || !ah || Math.abs(img.width / img.height - aw / ah) <= 0.01) return img.path;
+      if (!aw || !ah || Math.abs(img.width / img.height - aw / ah) <= 0.01) return asIs();
       if (p.fit_frames === false) {
         ctx.log(`warning: ${input} is ${img.width}x${img.height}, not ${p.aspect_ratio}; the model may crop or distort it`);
-        return img.path;
+        return asIs();
       }
       // cut the middle out at the target shape, so any image can start a clip of any shape
       const wide = img.width / img.height > aw / ah;

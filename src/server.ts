@@ -13,6 +13,7 @@ import type { LibraryPatch, LibrarySave } from "./library.ts";
 import { ROOT, setupEnv } from "./core/env.ts";
 import { filmstrip, thumbnail } from "./core/preview.ts";
 import { providerStatus } from "./providers/index.ts";
+import { FIX_IDS, type FixId } from "./core/refusals.ts";
 
 await setupEnv();
 const studio = new Studio(ROOT);
@@ -65,6 +66,11 @@ await mkdir(join(ROOT, "library"), { recursive: true });
 watch(join(ROOT, "library"), { recursive: true }, () => {
   studio.library.store.invalidate();
   debounced("library", 150, () => broadcast("library", {}));
+});
+// a node that failed in another process (your agent, the CLI) shows its error here as soon as it is saved
+await mkdir(join(ROOT, ".cache", "last"), { recursive: true });
+watch(join(ROOT, ".cache", "last"), { recursive: true }, (_e, file) => {
+  if (String(file ?? "").endsWith(".error.json")) debounced("errors", 200, () => broadcast("outputs", {}));
 });
 
 // ------------------------------------------------------------ helpers
@@ -180,6 +186,13 @@ const server = Bun.serve({
       POST: api(async (req) => studio.replaceEverywhere(req.params.name, req.params.id, ((await req.json()) as { to: string }).to)),
     },
     "/api/projects/:name/nodes/:id/restore": { POST: api((req) => studio.restorePrevious(req.params.name, req.params.id)) },
+    "/api/projects/:name/nodes/:id/fix": {
+      POST: api(async (req) => {
+        const b = (await req.json()) as { fix: FixId; model?: string };
+        if (!FIX_IDS.includes(b.fix)) throw new Error(`unknown fix "${b.fix}"`);
+        return studio.applyFix(req.params.name, req.params.id, b.fix, { model: b.model });
+      }),
+    },
     "/api/projects/:name/nodes/:id/improve": {
       POST: api(async (req) => studio.improvePrompt(req.params.name, req.params.id, ((await req.json()) as { text: string }).text)),
     },
