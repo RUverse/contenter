@@ -5,7 +5,7 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 ## Done
 
 - Engine with content-addressed caching, resumable video jobs, spending ledger and a daily budget
-- Nodes: your media, text/image → image, text/image → video, talking photo, voiceover, music, crop & resize, adjust colors (with warmth, tint and LUTs), film & VHS look, add text, grab frame
+- Nodes: your media, text/image → image, text/image → video, talking photo, voiceover, music, crop & resize, adjust colors (with warmth, tint and LUTs), film & VHS look, match colors, add text, grab frame
 - Timeline: clips with trim, speed, volume, transitions and camera moves on stills; an overlay lane for cutaways over a talking clip; text; a sound track; music that ducks under speech; split, reorder, undo and redo
 - A canvas per clip, with shared nodes for things several clips use
 - Live preview of the timeline; full-quality export
@@ -14,6 +14,12 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 - Improve prompt, model menus sorted by price that hide models a node can't use
 - Settings: providers and their keys, how to connect an agent, the daily limit
 - A second provider next to OpenRouter: Kling's own API for the Kling video models
+- Looks: LUTs with warmth and tint, a Film & VHS node, one look for the whole video, and Match colors, which makes a LUT from a reference frame
+- Library of styles, prompt snippets and characters, used through tokens in any prompt
+- Takes: every paid version kept; more tries or other models without changing the node; pick one for free
+- Run failures explained as they happen, with one-click fixes, model notes and warnings before spending
+- Copy a video you like: take, cut and camera-move analysis, a drafted plan, side-by-side comparison
+- Autopilot and a spending cap per project; workflows saved with fill-in fields; how long each model usually takes
 
 ## Next
 
@@ -61,8 +67,7 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 - More direct providers (fal.ai, Replicate, a local ComfyUI or Ollama) behind the same nodes, so a node can use whichever is cheapest; and the rest of Kling's API (Kling 4.0, 2.6 with sound, lip sync, avatar)
 - Lip sync node (video + audio → video), upscale and frame interpolation nodes, background removal, video → video restyle
 - A text node (script writer, describe an image) so prompts can flow between nodes
-- Takes side by side: several versions or models per shot, pick the winner
-- Character and product library: reference sheets you reuse across projects
+- A sound-effects node, once a sound-effects model is on OpenRouter (today effects come from the video models' own sound)
 - Start-and-end-frame chains made in one step ("continue this clip")
 
 **Editing**
@@ -70,8 +75,7 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 - Keyframes for position, scale and opacity; text animation presets
 - Speed ramps, reverse, freeze frame
 - Beat detection to cut on the music
-- Colour grade and film grain for the whole piece (per clip works today: Adjust colors and Film & VHS look; this is one look applied at export)
-- Make a LUT from a reference: match a node's colors to a frame of the video you are copying
+- A Compare view in the editor (the agent has `compare`): the reference next to your clips at matched moments
 
 **Still ads**
 - One design exported in several sizes
@@ -82,3 +86,5 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 - Batch: run one workflow over a list (ten products, ten ads)
 - Agent can propose a change as a diff you accept on the canvas
 - Cost report per project and per model
+- Library: edit notes, models and looks in the editor; remove a character's pictures; a product kind
+- More model notes as refusals are seen (only Seedance's are recorded so far)

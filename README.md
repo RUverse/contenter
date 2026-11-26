@@ -7,8 +7,10 @@ A small studio for making AI videos, reels and ads on your own machine, paying o
 - **Nodes are named by what goes in and what comes out.** Each card has its prompt, its model (with the price) and a Generate button that tells you what it costs before it spends.
 - **Workflows** are saved projects to start from: nodes, timeline and all. Two are included: a UGC product ad from one product photo, and a painterly animation of a man sharing his umbrella in New York.
 - Your **AI agent** can drive all of it over MCP (Claude Code, Claude Desktop, …) while you watch in the editor, and you can change anything by hand afterwards.
+- **Copy a video you like**: Contenter finds its continuous takes, cuts and camera moves and reads its sound, and can draft the plan for a remake.
+- A **library** keeps the styles, prompt snippets and characters you reuse, and **looks** (LUTs, film grain, VHS, *Match colors*) grade one clip or the whole video.
 
-Everything is a file in this folder: projects in `projects/`, your media in `assets/`, results in `output/`. Color looks (LUTs) for *Adjust colors* come from `luts/` (a few built in; `bun luts/make-luts.ts` remakes them) and from any `.cube` file you add, which goes to `assets/luts/`.
+Everything is a file in this folder: projects in `projects/`, your media in `assets/`, results in `output/`. Color looks (LUTs) for *Adjust colors* come from `luts/` (a few built in; `bun luts/make-luts.ts` remakes them) and from any `.cube` file you add, which goes to `assets/luts/`. The library is `library/` (starters in `library/builtin/`; your own entries are not in git).
 
 ## Setup
 
@@ -33,6 +35,7 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 - *Text*: titles and captions that appear for a while; drag to move, drag the edges to change when they show.
 - *Sound*: separate sounds that aren't part of a clip (a voiceover, an effect), each placed at a time. They play whatever picture is on screen, and moving clips does not move them.
 - *Music*: one track under everything, which turns itself down while someone is talking.
+- *Look of the whole video* (timeline bar): Adjust colors and Film & VHS settings for everything at once, applied over clips, transitions and overlays but under the text, in the preview and the export.
 - The ruler moves the playhead; `Space` plays. The player on the right shows a quick half-size render of the timeline that updates as you edit. Clips that aren't generated yet show as grey, at their planned length.
 
 **Canvas** (middle)
@@ -45,9 +48,11 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 - A clip that is out of date keeps playing its earlier version on the timeline and in the preview, marked *Out of date*, until it is generated again. Export always uses current results.
 - **Generate** shows what the node costs; the first click works out the full price including any earlier step that isn't made yet, the second click spends. **Improve prompt** rewrites a rough idea into a fuller prompt for well under a cent. **Try again** makes a new version with the same settings.
 - A result you paid for is never dropped from view. Change a node's settings or connections afterwards and its last result stays on the card, marked *Out of date*, with **Generate again** and a link to go back to the settings that made it (free). A node's settings are locked while it is generating.
-- A model menu lists the cheapest models first and greys out the ones that can't do what the node is wired for (for example, a model that can't start from an image).
+- A model menu lists the cheapest models first and greys out the ones that can't do what the node is wired for (for example, a model that can't start from an image). It also shows what is known about the chosen model, such as what it tends to refuse.
+- **Takes**: every version a paid node makes is kept. In its settings, *2 more tries* and *Try another model…* make new versions without changing the node (price shown first); open one big or two side by side and *Use this one* (free, it's already made). A take made from an earlier version of what feeds the node is marked and can't be used. The card says *3 takes*.
+- **When a node doesn't work**, its card says why in plain words as soon as it happens, with buttons that fix it: remake the start image with Seedream, use another model, ask for sound effects only, make it silent, or try again. A fix only changes settings (`⌘Z` undoes it); Generate shows the price before spending. The provider's own words are under *Details*. Before you spend, *Spend $x* warns about what a model will probably refuse.
 
-**Top bar**: undo and redo (`⌘Z`, `⇧⌘Z`; they also undo what your agent did), today's spending against your daily limit, **Generate all missing**, and **Export video**, which renders the full-quality file to `output/<project>/reel.mp4`. The **⋯** menu duplicates or deletes the project, or saves it as a workflow.
+**Top bar**: undo and redo (`⌘Z`, `⇧⌘Z`; they also undo what your agent did), today's spending against your daily limit (and the project's spending against its cap, when it has one), **Generate all missing**, and **Export video**, which renders the full-quality file to `output/<project>/reel.mp4`. The **⋯** menu duplicates or deletes the project, or saves it as a workflow.
 
 **Settings** (top right on the home screen, the gear in the editor's top bar)
 - *Providers*: connect or disconnect a provider, check a connection, and see what a second of video costs through each. A key is checked before it is saved, and a key that doesn't work never replaces one that does. The page only ever shows the last four characters of a saved key.
@@ -55,6 +60,10 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 - *Spending*: the daily limit and what is left of it today. The limit can be switched off; the meter then disappears from the editor's top bar.
 
 **Storyboard** (tab next to Canvas) is where an agent's plan lives: you approve it, then each shot's image, then each clip, then the cut. Details below.
+- **Copy a video you like**: pick or upload a video and Contenter finds its continuous takes (each becomes one generated clip), tells cuts and crossfades from fast camera moves inside a take, and reads its sound. Free. *Draft the plan from it* (a few cents) has a vision model write the plan: one shot per take with its opening still, its motion and its sound.
+- **Autopilot**: hand stages (plan, stills, clips) to your agent with a spending cap for the project. It approves those on its own, shown as *Agent approved · on autopilot*; the final cut always comes back to you. A cap can also be set on its own: runs that would go over it are refused, for you and your agent.
+
+**Library** (tab on the left): styles, prompt snippets and characters you reuse. In any prompt write `{{style:name}}`, `{{prompt:name}}` or `{{character:name}}`; it is filled in when the node runs, and changing the entry makes every node that uses it out of date. *Save to library* under a prompt keeps the selected words; *Save as character* in a picture's settings keeps a person's photos and description. A style can carry a look (*Apply look to this clip*).
 
 ### Nodes
 
@@ -69,6 +78,7 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 | Crop & resize | `media.fit` | image or video → same | vertical, square, wide, or any size |
 | Adjust colors | `media.adjust` | image or video → same | brightness, contrast, color strength, warmth and tint, a color look from a LUT file with a strength, tone curves |
 | Film & VHS look | `media.film` | image or video → same | 35mm, 16mm, Super 8 or VHS as a starting point; grain, softness, glow, vignette, flicker, gate weave, low resolution, color bleed, scanlines; black bars |
+| Match colors | `media.match` | image or video + reference → same | moves its colors toward a reference frame (black and white levels, the cast in shadows and highlights, colorfulness); save the match as a LUT to reuse, or *Use it for the whole video* |
 | Add text | `media.text` | image or video + text → same | a headline burned into the picture |
 | Grab frame | `video.frame` | video → image | the last frame of a clip, to start the next clip from it |
 
@@ -81,7 +91,7 @@ A workflow is a JSON file in `workflows/`: a project's nodes, timeline and layou
 - **UGC product ad** (`ugc-product-ad`, about $0.90): one product photo in, an 11-second vertical ad out. A creator holds the product and talks to the camera (Talking photo, one clip on the Video lane), two close-ups of the product sit on the Overlay lane while the voice keeps going, with on-screen text and music.
 - **Umbrella man in New York** (`umbrella-man`, about $0.60): four painterly shots with crossfades and a closing line. One character sheet is connected to every shot, so he looks the same throughout.
 
-*Save as a workflow* in a project's ⋯ menu writes your own.
+*Save as a workflow* in a project's ⋯ menu writes your own, and asks which of the project's words (a product name, a scene description) become fill-in fields.
 
 ## Providers
 
@@ -114,6 +124,8 @@ The server tells the agent to work in stages through the storyboard, with your a
 
 You give verdicts in the editor (the agent waits with `wait_for_review`) or tell the agent in chat (it records them with `review`, marked "via your agent"). A verdict sticks to exactly what you saw: when the agent changes that shot, node or cut, it comes back to you.
 
+**Autopilot:** tell your agent "go ahead, generate whatever is needed (cap $50)" and it records your words with `set_autopilot`. It then approves the stages you handed over on its own, after checking each result. The final cut always comes back to you.
+
 **Claude Desktop:** add this to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ```json
@@ -129,17 +141,21 @@ You give verdicts in the editor (the agent waits with `wait_for_review`) or tell
 
 | group | tools |
 |---|---|
-| discover | `list_node_types`, `list_models`, `list_assets`, `import_asset`, `list_workflows` |
-| build | `list_projects`, `create_project`, `create_project_from_workflow`, `get_project`, `add_node` (with `scene`: the clip whose canvas it goes on), `update_node`, `remove_node` |
-| plan | `get_storyboard`, `set_storyboard`, `review`, `wait_for_review` |
-| timeline | `set_timeline` (clips with trims, speed, volume, transitions and camera moves; overlays over the main video; texts; sound track; music) |
-| run | `estimate` (free), `run_nodes`, `render_reel`, `get_run` |
+| discover | `list_node_types`, `list_models` (with notes on what a model refuses), `list_assets` (media and LUTs), `import_asset`, `list_workflows` |
+| library | `list_library`, `get_library_item`, `save_library_item`, `delete_library_item`, `use_character`, `apply_look` |
+| build | `list_projects`, `create_project`, `create_project_from_workflow`, `get_project`, `add_node` (with `scene`: the clip whose canvas it goes on), `update_node`, `remove_node`, `duplicate_node`, `rename_node`, `save_workflow` (with fill-in fields) |
+| plan | `get_storyboard`, `set_storyboard`, `review`, `wait_for_review`, `set_autopilot` |
+| timeline | `set_timeline` (clips with trims, speed, volume, transitions and camera moves; overlays over the main video; texts; sound track; music; `look`: one grade for the whole video) |
+| run | `estimate` (free; warnings, and how long it usually takes), `run_nodes`, `apply_fix`, `render_reel`, `get_run` |
+| takes | `run_takes` (more tries or other models, without changing the node), `list_takes`, `pick_take` |
+| copy | `analyze_media` (takes, cuts, camera moves, sound; free), `draft_from_reference` (a plan from it; cents), `compare` (frames side by side) |
 | look | `preview`: a frame strip of any node or the exported video (a waveform for audio), so the AI can see its results |
 
 ### Spending guardrails
 
 - In the editor nothing paid runs on one click, and every button shows its price first.
 - For the agent: paid runs are refused until you approve the plan, and a shot's clip is refused until you approve its still. Every paid call must pass `max_cost_usd` and is refused if the estimate is higher.
+- A project can have a spending cap (Storyboard tab → *Autopilot*); runs that would go over it are refused, for you and your agent.
 - A daily limit (Settings → *Spending*, or `config.json` → `dailyBudgetUsd`; default $5) covers the editor and the agent. Runs still in progress count against it. It can be switched off there (`dailyBudgetEnabled: false`); the per-call maximum for the agent stays.
 - Every paid generation is logged to `.cache/ledger.jsonl`.
 
@@ -161,7 +177,9 @@ The CLI has no budget caps, since you run it yourself, but it still writes to th
 - **Interrupted jobs resume.** Video job ids are saved before polling, so a killed run picks up the same job instead of paying again.
 - **Bad settings fail before spending.** Settings are checked against the model's published capabilities first.
 - **One ffmpeg pass per render.** Trims, speed, transitions, text and the sound mix happen in a single command; an unchanged timeline returns the cached render at once.
-- **Cheap models first.** Model menus are sorted by price, and `config.json` → `promptModel` picks the small text model behind *Improve prompt*.
+- **Cheap models first.** Model menus are sorted by price, and `config.json` → `promptModel` picks the small text model behind *Improve prompt*; `visionModel` picks the one that drafts a plan from a reference video.
+- **Nothing you paid for is lost.** Every paid result is recorded in `.cache/takes/`, so a version can always be found and used again, and a node's last error is kept in `.cache/last/` until it is fixed.
+- **Refusals are spotted early.** Known model rules (such as Seedance refusing start images with realistic faces it didn't make) are warned about before spending; a refused request costs nothing.
 
 ## Layout
 
@@ -175,6 +193,8 @@ src/nodes/        node definitions (settings, description, run)
 src/providers/    providers and their keys: OpenRouter (video, image, speech, music, text; capabilities and prices) and Kling direct (video)
 ui/               the editor (React + React Flow, bundled by Bun, no build step)
 workflows/        saved workflows
+luts/             built-in color looks (.cube) and the script that makes them
+library/          reusable styles, snippets and characters (builtin/ is shared; the rest is yours, not in git)
 projects/         one folder per project        (yours; not in git)
 assets/           your media; assets/fonts/ for extra fonts   (yours; not in git)
 docs/ROADMAP.md   what is planned
