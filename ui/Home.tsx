@@ -15,22 +15,32 @@ const shape = (f: { width: number; height: number }) =>
   FORMATS.find((x) => x.width === f.width && x.height === f.height)?.id ?? `${f.width}×${f.height}`;
 
 /** Every project, and the workflows a new one can start from. */
-export function Home({ notify }: { notify: Notify }) {
+export function Home({ notify, openSettings, providersVersion }: { notify: Notify; openSettings(): void; providersVersion: number }) {
   const [home, setHome] = useState<HomeData | null>(null);
   const [creating, setCreating] = useState<{ workflow?: WorkflowCard } | null>(null);
   const load = useCallback(() => { api.home().then(setHome).catch((e) => notify(String(e.message ?? e), "error")); }, [notify]);
-  useEffect(load, [load]);
+  useEffect(load, [load, providersVersion]);
 
   return (
     <div className="home">
       <header className="home-top">
         <span className="wordmark">Contenter</span>
-        {home && (
-          <span className="home-budget num" title="Your daily limit is set in config.json">
-            {money(home.budget.spent_today_usd)} of {money(home.budget.daily_budget_usd)} spent today
-          </span>
-        )}
+        <span className="home-top-right">
+          {home && (
+            <span className="home-budget num" title={home.budget.limit_enabled ? "Your daily limit; change it or switch it off in Settings" : "There is no daily limit; set one in Settings"}>
+              {money(home.budget.spent_today_usd)}{home.budget.limit_enabled ? ` of ${money(home.budget.daily_budget_usd)}` : ""} spent today
+            </span>
+          )}
+          <button type="button" className="btn ghost" onClick={openSettings}>Settings</button>
+        </span>
       </header>
+
+      {home && !home.connected && (
+        <div className="callout" role="status">
+          <p><strong>Connect a provider to start generating.</strong> Contenter runs AI models through OpenRouter, where you pay only for what you use. Paste your key and you are set.</p>
+          <button type="button" className="btn primary" onClick={openSettings}>Open Settings</button>
+        </div>
+      )}
 
       <section className="home-hero">
         <h1>What are we making?</h1>

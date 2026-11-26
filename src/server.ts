@@ -10,6 +10,7 @@ import index from "../ui/index.html";
 import { Studio } from "./app.ts";
 import { ROOT, setupEnv } from "./core/env.ts";
 import { filmstrip, thumbnail } from "./core/preview.ts";
+import { providerStatus } from "./providers/index.ts";
 
 await setupEnv();
 const studio = new Studio(ROOT);
@@ -113,8 +114,20 @@ const server = Bun.serve({
     "/": index,
 
     "/api/home": {
-      GET: api(async () => ({ projects: await studio.projectsOverview(), workflows: await studio.workflows(), budget: await studio.budget() })),
+      GET: api(async () => ({
+        projects: await studio.projectsOverview(), workflows: await studio.workflows(), budget: await studio.budget(),
+        connected: providerStatus().find((p) => p.id === "openrouter")!.connected,
+      })),
     },
+    "/api/settings": {
+      GET: api(() => studio.settings()),
+      PUT: api(async (req) => studio.setSpending((await req.json()) as { daily_budget_usd?: number; limit_enabled?: boolean })),
+    },
+    "/api/settings/providers/:id": {
+      PUT: api(async (req) => studio.setProviderKey(req.params.id, ((await req.json()) as { key: string }).key)),
+      DELETE: api((req) => studio.setProviderKey(req.params.id, null)),
+    },
+    "/api/settings/providers/:id/test": { POST: api((req) => studio.testProvider(req.params.id)) },
     "/api/projects": {
       GET: api(() => studio.listProjects()),
       POST: api(async (req) => {

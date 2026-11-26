@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { getSecret } from "../core/secrets.ts";
 
 const BASE = "https://openrouter.ai/api/v1";
 const MODELS_TTL_MS = 6 * 60 * 60 * 1000;
@@ -16,6 +17,22 @@ export interface VideoModel {
   seed: boolean | null;
   pricing_skus: Record<string, string> | null;
   allowed_passthrough_parameters: string[] | null;
+  /** Set for models reached through a provider's own API instead of OpenRouter (e.g. "kling"). */
+  provider?: string;
+  /** The model always makes sound; there is no silent option. */
+  always_audio?: boolean;
+  /** The model only animates an image: a start image is required. */
+  needs_first_frame?: boolean;
+  /** How many reference images it takes besides the start image. */
+  max_references?: number;
+}
+
+/** What every video provider does: start a job, report on it, fetch the result. */
+export interface VideoDriver {
+  /** Starts the paid job. Called once; the id is saved before anything else happens. */
+  submit(): Promise<{ id: string }>;
+  get(id: string): Promise<{ status: VideoJob["status"]; error?: string; cost?: number }>;
+  download(id: string, dest: string): Promise<void>;
 }
 
 export interface VideoJob {
@@ -28,8 +45,8 @@ export interface VideoJob {
 }
 
 function apiKey(): string {
-  const key = process.env.OPENROUTER_API_KEY;
-  if (!key) throw new Error("OPENROUTER_API_KEY is not set (put it in .env)");
+  const key = getSecret("OPENROUTER_API_KEY");
+  if (!key) throw new Error("OpenRouter isn't connected yet. Add your key in Settings (or as OPENROUTER_API_KEY in .env).");
   return key;
 }
 
@@ -343,4 +360,24 @@ export async function chat(body: Record<string, unknown>): Promise<{ text: strin
   const text = res.choices?.[0]?.message?.content?.trim();
   if (!text) throw new Error("the model returned nothing");
   return { text, cost: res.usage?.cost ?? 0 };
+}
+
+// ---------------------------------------------------------------- account
+
+/** Checks the saved key with OpenRouter and says how much credit is left. Free. */
+export async function testOpenRouter(): Promise<string> {
+  const credits = await api<{ data: { total_credits: number; total_usage: number } }>("/credits", {}, 20_000);
+  return `Connected. $${(credits.data.total_credits - credits.data.total_usage).toFixed(2)} of credit left.`;
+}
+
+/** OpenRouter's video API as a driver. The request body is built only when the job is really submitted. */
+export function openrouterVideo(buildBody: () => Promise<Record<string, unknown>>): VideoDriver {
+  return {
+    submit: async () => ({ id: (await submitVideo(await buildBody())).id }),
+    get: async (id) => {
+      const j = await getVideoJob(id);
+      return { status: j.status, ...(j.error ? { error: j.error } : {}), ...(typeof j.usage?.cost === "number" ? { cost: j.usage.cost } : {}) };
+    },
+    download: (id, dest) => downloadVideo(id, dest),
+  };
 }

@@ -1,3 +1,4 @@
 {
-  "dailyBudgetUsd": 5
+  "dailyBudgetUsd": 5,
+  "dailyBudgetEnabled": true
 }

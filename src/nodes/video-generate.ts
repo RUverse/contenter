@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { exec } from "../core/ffmpeg.ts";
 import type { Media, NodeDef } from "../core/types.ts";
-import { fileToDataUrl, pricePerSecond, videoModel } from "../providers/openrouter.ts";
+import { alwaysHasSound, videoModel } from "../providers/index.ts";
+import { klingConnected, klingVideo } from "../providers/kling.ts";
+import { fileToDataUrl, openrouterVideo, pricePerSecond } from "../providers/openrouter.ts";
 import { runVideoJob } from "./video-job.ts";
 
 const Params = z.object({
@@ -49,7 +51,7 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
   io: { takes: ["text", "image"], gives: ["video", "audio"] },
   textParams: ["prompt"],
   output: () => "video",
-  sound: (p) => !!p.generate_audio,
+  sound: (p) => !!p.generate_audio || alwaysHasSound(p.model),
   inputs: {
     firstFrame: { kind: "image", optional: true, label: "Start image", description: "video starts on this image" },
     lastFrame: { kind: "image", optional: true, more: true, label: "End image", description: "video ends on this image (if the model supports it)" },
@@ -59,7 +61,7 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
   },
   params: Params,
 
-  async validate(p) {
+  async validate(p, inputs, running) {
     const m = await videoModel(p.model);
     check("duration", p.duration, m.supported_durations, m.id);
     check("resolution", p.resolution, m.supported_resolutions, m.id);
@@ -67,43 +69,64 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
     check("size", p.size, m.supported_sizes, m.id);
     if (p.generate_audio && !m.generate_audio) throw new Error(`${m.id} cannot generate audio`);
     if (p.seed !== undefined && !m.seed) throw new Error(`${m.id} does not accept a seed`);
+    if (running && m.needs_first_frame && !inputs.firstFrame) throw new Error(`${m.name} animates a picture: connect a start image.`);
+    if (running && m.provider === "kling") {
+      if (!klingConnected()) throw new Error("This node uses Kling's own API, which isn't connected. Add the Kling key in Settings.");
+      if (!m.needs_first_frame && !p.prompt?.trim()) throw new Error("Describe what happens first.");
+    }
   },
 
   async estimateCost(p) {
     const m = await videoModel(p.model);
-    const perSec = pricePerSecond(m, p.resolution, p.generate_audio, true);
+    // a direct provider's table is exact about its default; OpenRouter's defaults are the model's own
+    const perSec = pricePerSecond(m, p.resolution ?? (m.provider ? m.supported_resolutions?.[0] : undefined), p.generate_audio, true);
     const secs = p.duration ?? m.supported_durations?.[0];
     return perSec != null && secs ? perSec * secs : null;
   },
 
   async run(p, inputs, ctx) {
     const m = await videoModel(p.model);
-    return runVideoJob(m.id, ctx, async () => {
+
+    /** The start or end image as a file, cut to the clip's shape when it has another one. */
+    const frame = async (input: "firstFrame" | "lastFrame", frameType: "first_frame" | "last_frame"): Promise<string | undefined> => {
+      const img: Media | undefined = inputs[input];
+      if (!img) return undefined;
+      if (!m.supported_frame_images?.includes(frameType)) throw new Error(`${m.id} does not support ${frameType}`);
+      if (!p.aspect_ratio) return img.path;
+      const [aw, ah] = p.aspect_ratio.split(":").map(Number) as [number, number];
+      if (!aw || !ah || Math.abs(img.width / img.height - aw / ah) <= 0.01) return img.path;
+      if (p.fit_frames === false) {
+        ctx.log(`warning: ${input} is ${img.width}x${img.height}, not ${p.aspect_ratio}; the model may crop or distort it`);
+        return img.path;
+      }
+      // cut the middle out at the target shape, so any image can start a clip of any shape
+      const wide = img.width / img.height > aw / ah;
+      const w = Math.floor((wide ? img.height * aw / ah : img.width) / 2) * 2;
+      const h = Math.floor((wide ? img.height : img.width * ah / aw) / 2) * 2;
+      const path = ctx.tmpPath("png");
+      await exec(["ffmpeg", "-v", "error", "-y", "-i", img.path, "-vf", `crop=${w}:${h}`, "-frames:v", "1", "-update", "1", path]);
+      ctx.log(`${input} cropped from ${img.width}x${img.height} to ${w}x${h} (${p.aspect_ratio})`);
+      return path;
+    };
+    const refs = REFS.map((r) => inputs[r]).filter((x): x is Media => !!x);
+
+    if (m.provider === "kling") {
+      return runVideoJob(m.name, ctx, klingVideo(m, { resolution: p.resolution, duration: p.duration }, async () => {
+        if (refs.length > (m.max_references ?? 0)) throw new Error(`${m.name} takes ${m.max_references ? `at most ${m.max_references}` : "no"} reference images`);
+        return {
+          prompt: p.prompt, duration: p.duration, resolution: p.resolution, aspect_ratio: p.aspect_ratio,
+          firstFrame: await frame("firstFrame", "first_frame"), lastFrame: await frame("lastFrame", "last_frame"),
+          references: refs.map((r) => r.path),
+        };
+      }));
+    }
+
+    return runVideoJob(m.id, ctx, openrouterVideo(async () => {
       const frames: object[] = [];
       for (const [input, frameType] of [["firstFrame", "first_frame"], ["lastFrame", "last_frame"]] as const) {
-        const img: Media | undefined = inputs[input];
-        if (!img) continue;
-        if (!m.supported_frame_images?.includes(frameType)) throw new Error(`${m.id} does not support ${frameType}`);
-        let path = img.path;
-        if (p.aspect_ratio) {
-          const [aw, ah] = p.aspect_ratio.split(":").map(Number) as [number, number];
-          if (aw && ah && Math.abs(img.width / img.height - aw / ah) > 0.01) {
-            if (p.fit_frames === false) {
-              ctx.log(`warning: ${input} is ${img.width}x${img.height}, not ${p.aspect_ratio}; the model may crop or distort it`);
-            } else {
-              // cut the middle out at the target shape, so any image can start a clip of any shape
-              const wide = img.width / img.height > aw / ah;
-              const w = Math.floor((wide ? img.height * aw / ah : img.width) / 2) * 2;
-              const h = Math.floor((wide ? img.height : img.width * ah / aw) / 2) * 2;
-              path = ctx.tmpPath("png");
-              await exec(["ffmpeg", "-v", "error", "-y", "-i", img.path, "-vf", `crop=${w}:${h}`, "-frames:v", "1", "-update", "1", path]);
-              ctx.log(`${input} cropped from ${img.width}x${img.height} to ${w}x${h} (${p.aspect_ratio})`);
-            }
-          }
-        }
-        frames.push({ type: "image_url", image_url: { url: await fileToDataUrl(path) }, frame_type: frameType });
+        const path = await frame(input, frameType);
+        if (path) frames.push({ type: "image_url", image_url: { url: await fileToDataUrl(path) }, frame_type: frameType });
       }
-      const refs = REFS.map((r) => inputs[r]).filter((x): x is Media => !!x);
       if (!p.prompt && !frames.length) throw new Error("video.generate needs a prompt or a frame image");
       if (refs.length && frames.length) {
         ctx.log("warning: frames and references are both connected; the model uses the frames and ignores the references");
@@ -123,6 +146,6 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
         })));
       }
       return body;
-    });
+    }));
   },
 };

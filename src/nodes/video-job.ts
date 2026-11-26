@@ -1,36 +1,33 @@
-import { rm } from "node:fs/promises";
+import { unlink } from "node:fs/promises";
 import { probe } from "../core/ffmpeg.ts";
 import type { Media, NodeContext } from "../core/types.ts";
-import { downloadVideo, getVideoJob, submitVideo, type VideoJob } from "../providers/openrouter.ts";
+import type { VideoDriver } from "../providers/openrouter.ts";
 
 const DONE = new Set(["completed", "failed", "cancelled", "expired"]);
 
 /**
  * Submits a video job (or resumes the one already saved for this node), waits for it and
  * downloads the result. The job id is written to disk before polling, so an interrupted run
- * picks the same job up again instead of paying twice.
+ * picks the same job up again instead of paying twice. Works with any provider's driver.
  */
-export async function runVideoJob(
-  modelId: string, ctx: NodeContext, buildBody: () => Promise<Record<string, unknown>>,
-): Promise<Media> {
+export async function runVideoJob(label: string, ctx: NodeContext, driver: VideoDriver): Promise<Media> {
   const jobFile = Bun.file(ctx.statePath("job.json"));
 
   let jobId: string;
   if (await jobFile.exists()) {
-    jobId = ((await jobFile.json()) as VideoJob).id;
+    jobId = ((await jobFile.json()) as { id: string }).id;
     ctx.log(`resuming job ${jobId}`);
   } else {
-    const job = await submitVideo(await buildBody());
-    jobId = job.id;
-    await Bun.write(jobFile, JSON.stringify(job));
-    ctx.log(`submitted ${modelId} job ${jobId}`);
+    jobId = (await driver.submit()).id;
+    await Bun.write(jobFile, JSON.stringify({ id: jobId, status: "pending" }));
+    ctx.log(`submitted ${label} job ${jobId}`);
   }
 
   // poll: quick at first (fast models finish in well under a minute), then back off
   const started = Date.now();
-  let job: VideoJob;
+  let job: Awaited<ReturnType<VideoDriver["get"]>>;
   for (let i = 0; ; i++) {
-    job = await getVideoJob(jobId);
+    job = await driver.get(jobId);
     if (DONE.has(job.status)) break;
     const elapsed = (Date.now() - started) / 1000;
     if (elapsed > 30 * 60) throw new Error(`job ${jobId} still ${job.status} after 30 min; rerun later to resume`);
@@ -39,18 +36,17 @@ export async function runVideoJob(
   }
 
   if (job.status !== "completed") {
-    await rm(jobFile.name!, { force: true }); // allow a clean retry
+    await unlink(jobFile.name!).catch(() => {}); // allow a clean retry
     throw new Error(`job ${jobId} ${job.status}: ${job.error ?? "no error message"}`);
   }
 
   const out = ctx.tmpPath("mp4");
-  await downloadVideo(jobId, out);
-  const cost = job.usage?.cost;
-  if (typeof cost === "number") {
-    ctx.addCost(cost);
-    ctx.log(`completed, cost $${cost.toFixed(3)}`);
+  await driver.download(jobId, out);
+  if (typeof job.cost === "number" && job.cost > 0) {
+    ctx.addCost(job.cost);
+    ctx.log(`completed, cost $${job.cost.toFixed(3)}`);
   }
   // keep the finished job record (id + cost) next to the cached clip for provenance
-  await Bun.write(jobFile, JSON.stringify(job));
+  await Bun.write(jobFile, JSON.stringify({ id: jobId, ...job }));
   return probe(out);
 }

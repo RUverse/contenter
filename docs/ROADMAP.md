@@ -12,6 +12,8 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 - Workflows: save a project and start new ones from it, with media slots and fill-in fields
 - MCP server with a storyboard and per-item approvals, so an agent can build a piece while you watch
 - Improve prompt, model menus sorted by price that hide models a node can't use
+- Settings: providers and their keys, how to connect an agent, the daily limit
+- A second provider next to OpenRouter: Kling's own API for the Kling video models
 
 ## Next
 
@@ -56,7 +58,7 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 ## Later
 
 **More ways to generate**
-- Other providers next to OpenRouter (fal.ai, Replicate, a local ComfyUI or Ollama) behind the same nodes, so a node can use whichever is cheapest
+- More direct providers (fal.ai, Replicate, a local ComfyUI or Ollama) behind the same nodes, so a node can use whichever is cheapest; and the rest of Kling's API (Kling 4.0, 2.6 with sound, lip sync, avatar)
 - Lip sync node (video + audio → video), upscale and frame interpolation nodes, background removal, video → video restyle
 - A text node (script writer, describe an image) so prompts can flow between nodes
 - Takes side by side: several versions or models per shot, pick the winner

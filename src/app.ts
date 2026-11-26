@@ -18,12 +18,17 @@ import {
 import { fontExists } from "./core/text.ts";
 import type { DataKind, GraphNode, Media, MediaKind } from "./core/types.ts";
 import { registry } from "./nodes/index.ts";
+import { PROVIDERS, providerStatus, videoModels } from "./providers/index.ts";
 import {
-  chat, imageModels, imagePrice, musicModels, musicPrice, pricePerSecond, speechModels, speechPrice, videoModels,
+  chat, imageModels, imagePrice, musicModels, musicPrice, pricePerSecond, speechModels, speechPrice,
 } from "./providers/openrouter.ts";
+import { getSecret, setSecret } from "./core/secrets.ts";
+import { KLING_MODELS } from "./providers/kling.ts";
 
 const ConfigSchema = z.object({
   dailyBudgetUsd: z.number().min(0).default(5),
+  /** false = no daily limit at all (every paid step still asks for confirmation). */
+  dailyBudgetEnabled: z.boolean().default(true),
   /** Text model that polishes prompts ("Improve prompt" in the editor). */
   promptModel: z.string().default("anthropic/claude-haiku-5.5"),
 });
@@ -164,16 +169,87 @@ export class Studio {
     return ConfigSchema.parse((await f.exists()) ? await f.json() : {});
   }
 
+  // ------------------------------------------------------------ settings
+
+  /** What the settings page shows: providers and whether they are connected, how to connect an agent, the daily limit. */
+  async settings() {
+    const cfg = await this.config();
+    // what a second of 720p video costs, cheapest first, so a direct provider can be judged against OpenRouter
+    const viaOpenRouter = (await videoModels().catch(() => []))
+      .filter((m) => !m.provider && m.supported_durations?.length)
+      .map((m) => ({ name: m.name || m.id, via: "OpenRouter", usd_per_second: pricePerSecond(m, "720p", false, true), sound: !!m.generate_audio }))
+      .filter((r): r is typeof r & { usd_per_second: number } => r.usd_per_second != null)
+      .sort((a, b) => a.usd_per_second - b.usd_per_second)
+      .slice(0, 4);
+    const direct = KLING_MODELS.map((m) => ({
+      name: m.name, via: "Kling direct", usd_per_second: pricePerSecond(m, "720p", false, true) ?? 0, sound: !!m.generate_audio,
+    }));
+    return {
+      providers: providerStatus(),
+      video_prices: [...viaOpenRouter, ...direct].sort((a, b) => a.usd_per_second - b.usd_per_second),
+      // the exact command an MCP client needs to start this project's server
+      // the bun on the PATH rather than the running binary, whose path changes with every upgrade
+      agent: { command: Bun.which("bun") ?? process.execPath, script: join(this.root, "src", "mcp.ts"), folder: this.root },
+      daily_budget_usd: cfg.dailyBudgetUsd,
+      budget: await this.budget(),
+    };
+  }
+
+  /** Changes the daily limit, or switches it off and on. The amount is kept while it is off. */
+  async setSpending(patch: { daily_budget_usd?: number; limit_enabled?: boolean }) {
+    const usd = patch.daily_budget_usd;
+    if (usd !== undefined && (!Number.isFinite(usd) || usd < 0)) throw new Error("The daily limit must be zero or more.");
+    const f = Bun.file(join(this.root, "config.json"));
+    const current = (await f.exists()) ? ((await f.json()) as Record<string, unknown>) : {};
+    await Bun.write(f, JSON.stringify({
+      ...current,
+      ...(usd !== undefined ? { dailyBudgetUsd: usd } : {}),
+      ...(patch.limit_enabled !== undefined ? { dailyBudgetEnabled: patch.limit_enabled } : {}),
+    }, null, 2) + "\n");
+    return this.budget();
+  }
+
+  /** Saves a provider's key after checking it works; a key that doesn't is not kept, and the old one stays. null removes the key. */
+  async setProviderKey(id: string, key: string | null) {
+    const provider = PROVIDERS.find((p) => p.id === id);
+    if (!provider) throw new Error(`unknown provider "${id}"`);
+    if (key === null) {
+      setSecret(provider.secret, null);
+      return { connected: false, message: `${provider.name} is disconnected. The key was removed from .env.` };
+    }
+    const next = key.trim();
+    if (next.length < 8 || /\s/.test(next)) throw new Error("That doesn't look like a key. Paste it exactly as the provider shows it.");
+    const before = getSecret(provider.secret) ?? null;
+    setSecret(provider.secret, next);
+    try {
+      return { connected: true, message: await provider.test() };
+    } catch (e) {
+      setSecret(provider.secret, before);
+      const why = e instanceof Error ? e.message : String(e);
+      // say whose fault it was: a refused key, or a provider that couldn't be reached
+      throw new Error(`The key wasn't saved. ${/401|didn't accept/i.test(why) ? `${provider.name} didn't accept it.` : why}`);
+    }
+  }
+
+  async testProvider(id: string) {
+    const provider = PROVIDERS.find((p) => p.id === id);
+    if (!provider) throw new Error(`unknown provider "${id}"`);
+    if (!getSecret(provider.secret)) throw new Error(`${provider.name} has no key yet.`);
+    return { connected: true, message: await provider.test() };
+  }
+
   async budget() {
-    const [{ dailyBudgetUsd }, spent] = await Promise.all([this.config(), spentToday(this.root)]);
+    const [{ dailyBudgetUsd, dailyBudgetEnabled }, spent] = await Promise.all([this.config(), spentToday(this.root)]);
     const reserved = [...this.runs.values()]
       .filter((r) => r.status === "running")
       .reduce((s, r) => s + Math.max(0, r.estimate - r.spent), 0);
     return {
+      /** false: the daily limit is switched off and nothing is refused on its account. */
+      limit_enabled: dailyBudgetEnabled,
       daily_budget_usd: dailyBudgetUsd,
       spent_today_usd: Number(spent.toFixed(3)),
       in_flight_usd: Number(reserved.toFixed(3)),
-      remaining_usd: Number(Math.max(0, dailyBudgetUsd - spent - reserved).toFixed(3)),
+      remaining_usd: dailyBudgetEnabled ? Number(Math.max(0, dailyBudgetUsd - spent - reserved).toFixed(3)) : null,
     };
   }
 
@@ -237,6 +313,11 @@ export class Studio {
             resolutions: m.supported_resolutions,
             frame_images: m.supported_frame_images,
             audio: !!m.generate_audio,
+            ...(m.always_audio ? { always_audio: true } : {}),
+            ...(m.needs_first_frame ? { needs_first_frame: true } : {}),
+            ...(m.max_references !== undefined ? { max_references: m.max_references } : {}),
+            // "kling" etc. for a provider's own API; absent = through OpenRouter
+            ...(m.provider ? { provider: m.provider, name: m.name } : {}),
             usd_per_second_no_audio: Object.keys(prices).length ? prices : "token-priced (see openrouter.ai)",
             _min: Math.min(...(Object.values(prices) as number[]), Infinity),
           };
@@ -1117,10 +1198,10 @@ export class Studio {
       throw new Error(`estimated cost ${usd(plan.estimate)} exceeds max_cost_usd ${usd(guard.maxCostUsd)}. Nothing was run.`);
     }
     const b = await this.budget();
-    if (plan.estimate > b.remaining_usd + 1e-9) {
+    if (b.remaining_usd !== null && plan.estimate > b.remaining_usd + 1e-9) {
       throw new Error(`daily budget: ${usd(b.spent_today_usd)} spent today (+${usd(b.in_flight_usd)} in flight) of ` +
         `${usd(b.daily_budget_usd)}; this run (~${usd(plan.estimate)}) would exceed it. Nothing was run. ` +
-        "The user can raise dailyBudgetUsd in config.json.");
+        "The user can raise the daily limit, or switch it off, in the editor's Settings.");
     }
   }
 
@@ -1248,7 +1329,7 @@ export class Studio {
     if (!text.trim()) throw new Error("Write a few words about what you want first.");
     const { promptModel } = await this.config();
     const b = await this.budget();
-    if (b.remaining_usd <= 0) throw new Error("Today's budget is used up (config.json: dailyBudgetUsd).");
+    if (b.remaining_usd !== null && b.remaining_usd <= 0) throw new Error("Today's spending limit is used up. Raise it or switch it off in Settings.");
     const wired = Object.keys(node.inputs ?? {});
     const { text: out, cost } = await chat({
       model: promptModel,

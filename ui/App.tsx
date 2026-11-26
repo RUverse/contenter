@@ -10,6 +10,7 @@ import { Home } from "./Home";
 import { Inspector } from "./Inspector";
 import { Library } from "./Library";
 import { Preview } from "./Preview";
+import { Settings } from "./Settings";
 import { StoryboardView } from "./Storyboard";
 import { Ctx, playhead, sceneNodes, sceneTitle, useStudio, type PreviewMode, type Selection, type StudioCtx } from "./studio";
 import { Timeline, removeSelected, splitAtPlayhead } from "./Timeline";
@@ -23,6 +24,10 @@ export const openProject = (name: string | null) => { location.hash = name ? `#/
 export function App() {
   const [route, setRoute] = useState<string | null>(routeFromHash);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [settings, setSettings] = useState(false);
+  // goes up each time Settings closes, so model menus pick up a provider that was just connected
+  const [providersVersion, setProvidersVersion] = useState(0);
+  const openSettings = useCallback(() => setSettings(true), []);
   useEffect(() => {
     const on = () => setRoute(routeFromHash());
     addEventListener("hashchange", on);
@@ -37,7 +42,10 @@ export function App() {
 
   return (
     <>
-      {route ? <Editor key={route} name={route} notify={notify} /> : <Home notify={notify} />}
+      {route
+        ? <Editor key={route} name={route} notify={notify} openSettings={openSettings} providersVersion={providersVersion} />
+        : <Home notify={notify} openSettings={openSettings} providersVersion={providersVersion} />}
+      {settings && <Settings notify={notify} onClose={() => { setSettings(false); setProvidersVersion((v) => v + 1); }} />}
       <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (
           <button key={t.id} type="button" className={`toast ${t.tone}`} onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}>
@@ -54,7 +62,7 @@ const typing = (e: KeyboardEvent) => {
   return !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 };
 
-function Editor({ name, notify }: { name: string; notify: Notify }) {
+function Editor({ name, notify, openSettings, providersVersion }: { name: string; notify: Notify; openSettings(): void; providersVersion: number }) {
   const [project, setProject] = useState<Project | null>(null);
   const [missing, setMissing] = useState(false);
   const [types, setTypes] = useState<Record<string, NodeType>>({});
@@ -85,12 +93,14 @@ function Editor({ name, notify }: { name: string; notify: Notify }) {
   // ---- loading
   useEffect(() => {
     api.nodeTypes().then((t) => setTypes(Object.fromEntries(t.map((x) => [x.type, x]))));
+    playhead.report(0, false);
+  }, []);
+  useEffect(() => {
     api.videoModels().then(setVideoModels).catch(() => {});
     api.imageModels().then(setImageModels).catch(() => {});
     api.speechModels().then(setSpeechModels).catch(() => {});
     api.musicModels().then(setMusicModels).catch(() => {});
-    playhead.report(0, false);
-  }, []);
+  }, [providersVersion]);
 
   const refreshAssets = useCallback(() => { api.assets().then(setAssets).catch(() => {}); }, []);
   useEffect(refreshAssets, [refreshAssets]);
@@ -107,7 +117,8 @@ function Editor({ name, notify }: { name: string; notify: Notify }) {
         .catch((e) => { if (/not found/.test(String(e.message))) setMissing(true); else notify(String(e.message ?? e), "error"); });
     }, 60);
   }, [name, notify]);
-  useEffect(refresh, [refresh]);
+  // also after Settings closes: the daily limit may have changed or been switched off
+  useEffect(refresh, [refresh, providersVersion]);
 
   // ---- live updates: edits from the AI (MCP), the CLI or another tab show up here
   useEffect(() => {
@@ -291,7 +302,7 @@ function Editor({ name, notify }: { name: string; notify: Notify }) {
     <Ctx.Provider value={ctx}>
       <ReactFlowProvider>
         <div className={`app ${libraryOpen ? "" : "library-closed"}`}>
-          <TopBar ctx={ctx} onUndo={undo} />
+          <TopBar ctx={ctx} onUndo={undo} openSettings={openSettings} />
           <Library open={libraryOpen} onToggle={toggleLibrary} />
           <main className="canvas-area">
             <CanvasHeader view={view} setView={setView} />
@@ -347,7 +358,7 @@ function CanvasHeader({ view, setView }: { view: "canvas" | "board"; setView(v: 
   );
 }
 
-function TopBar({ ctx, onUndo }: { ctx: StudioCtx; onUndo(redo?: boolean): void }) {
+function TopBar({ ctx, onUndo, openSettings }: { ctx: StudioCtx; onUndo(redo?: boolean): void; openSettings(): void }) {
   const p = ctx.project;
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [blocked, setBlocked] = useState<string | null>(null);
@@ -425,10 +436,18 @@ function TopBar({ ctx, onUndo }: { ctx: StudioCtx; onUndo(redo?: boolean): void 
       ) : making > 0 ? (
         <span className="run-status"><span className="pulse" aria-hidden="true" />Generating {making} {making === 1 ? "node" : "nodes"}…</span>
       ) : null}
-      <div className="budget" title={`Spent today, of your daily limit of ${money(b.daily_budget_usd)} (change it in config.json)`}>
-        <span><span className="num">{money(b.spent_today_usd)}</span> of <span className="num">{money(b.daily_budget_usd)}</span> today</span>
-        <span className="meter" aria-hidden="true"><span style={{ width: `${used * 100}%` }} /></span>
-      </div>
+      <button type="button" className="icon-btn" onClick={openSettings} aria-label="Settings" title="Settings: providers, connect your agent, spending">
+        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+      {b.limit_enabled && (
+        <div className="budget" title={`Spent today, of your daily limit of ${money(b.daily_budget_usd)} (change it or switch it off in Settings)`}>
+          <span><span className="num">{money(b.spent_today_usd)}</span> of <span className="num">{money(b.daily_budget_usd)}</span> today</span>
+          <span className="meter" aria-hidden="true"><span style={{ width: `${used * 100}%` }} /></span>
+        </div>
+      )}
       {toGenerate > 0 && !busy && (
         <ConfirmSpend
           className="btn" estimate={estimate}

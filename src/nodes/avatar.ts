@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { NodeDef } from "../core/types.ts";
-import { fileToDataUrl, pricePerSecond, videoModel } from "../providers/openrouter.ts";
+import { fileToDataUrl, openrouterVideo, pricePerSecond, videoModel } from "../providers/openrouter.ts";
 import { runVideoJob } from "./video-job.ts";
 
 /** The voices HeyGen offers without an account of your own (name → provider voice id). */
@@ -76,7 +76,7 @@ export const avatar: NodeDef<z.infer<typeof Params>> = {
 
   async run(p, { photo }, ctx) {
     const m = await videoModel(p.model);
-    return runVideoJob(m.id, ctx, async () => {
+    return runVideoJob(m.id, ctx, openrouterVideo(async () => {
       // a recording could drive the lips instead of a built-in voice (an audio_url reference), but the
       // API only takes that as a public https link, and this app keeps your media on your machine
       const options: Record<string, unknown> = { voice_id: p.voice_id ?? VOICES[p.voice!] };
@@ -91,6 +91,6 @@ export const avatar: NodeDef<z.infer<typeof Params>> = {
       // provider options are keyed by the provider's slug, which is the first part of the model id
       body.provider = { options: { [m.id.split("/")[0]!]: options } };
       return body;
-    });
+    }));
   },
 };

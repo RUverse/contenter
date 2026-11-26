@@ -115,7 +115,15 @@ export interface Storyboard {
 }
 export type Verdict = "approved" | "changes" | "clear";
 
-export interface Budget { daily_budget_usd: number; spent_today_usd: number; in_flight_usd: number; remaining_usd: number }
+export interface Budget {
+  /** false: the daily limit is switched off. */
+  limit_enabled: boolean;
+  daily_budget_usd: number;
+  spent_today_usd: number;
+  in_flight_usd: number;
+  /** null when there is no limit. */
+  remaining_usd: number | null;
+}
 export interface Format { width: number; height: number; fps: number }
 
 export interface Project {
@@ -195,6 +203,13 @@ export interface VideoModel {
   resolutions: string[] | null;
   frame_images: string[] | null;
   audio: boolean;
+  /** It always makes sound; there is no silent option. */
+  always_audio?: boolean;
+  needs_first_frame?: boolean;
+  max_references?: number;
+  /** Set when the model is reached through a provider's own API, not OpenRouter. */
+  provider?: string;
+  name?: string;
   usd_per_second_no_audio: Record<string, number> | string;
 }
 
@@ -216,7 +231,22 @@ export interface WorkflowCard {
   inputs: { id: string; label: string; kind: Kind; hint?: string }[];
   fields: { id: string; label: string; default: string; hint?: string; multiline?: boolean }[];
 }
-export interface Home { projects: ProjectCard[]; workflows: WorkflowCard[]; budget: Budget }
+export interface Home { projects: ProjectCard[]; workflows: WorkflowCard[]; budget: Budget; /** OpenRouter has a key. */ connected: boolean }
+
+export interface ProviderStatus {
+  id: string; name: string; about: string; billing: string; keyUrl: string; pricingUrl?: string;
+  connected: boolean;
+  /** The end of the saved key, to recognise it by. The key itself never reaches the page. */
+  key_hint: string | null;
+}
+export interface Settings {
+  providers: ProviderStatus[];
+  video_prices: { name: string; via: string; usd_per_second: number; sound: boolean }[];
+  /** What an MCP client runs to start this project's server. */
+  agent: { command: string; script: string; folder: string };
+  daily_budget_usd: number;
+  budget: Budget;
+}
 export interface Draft { file: string | null; duration: number; pending: string[] }
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
@@ -235,6 +265,11 @@ const P = (name: string) => `/api/projects/${encodeURIComponent(name)}`;
 
 export const api = {
   home: () => call<Home>("GET", "/api/home"),
+  settings: () => call<Settings>("GET", "/api/settings"),
+  setSpending: (patch: { daily_budget_usd?: number; limit_enabled?: boolean }) => call<Budget>("PUT", "/api/settings", patch),
+  saveProviderKey: (id: string, key: string) => call<{ connected: boolean; message: string }>("PUT", `/api/settings/providers/${id}`, { key }),
+  removeProviderKey: (id: string) => call<{ connected: boolean; message: string }>("DELETE", `/api/settings/providers/${id}`),
+  testProvider: (id: string) => call<{ connected: boolean; message: string }>("POST", `/api/settings/providers/${id}/test`),
   createProject: (body: { title: string; format?: Partial<Format>; workflow?: string; inputs?: Record<string, string>; fields?: Record<string, string> }) =>
     call<{ name: string; title: string }>("POST", "/api/projects", body),
   project: (name: string) => call<Project>("GET", P(name)),

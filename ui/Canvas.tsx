@@ -527,7 +527,8 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
         <div className="snode-chips">
           {def.paid && <ModelSelect node={node} form={form} compact />}
           {(CHIPS[node.type] ?? []).map(([name, title]) => <Chip key={name} node={node} form={form} name={name} title={title} />)}
-          {vm?.audio && (
+          {vm?.always_audio && <span className="chip-check" title="This model always makes sound with the video">With sound</span>}
+          {vm?.audio && !vm.always_audio && (
             <label className="chip-check nodrag" title="The model also makes sound and speech. Costs more.">
               <input type="checkbox" checked={!!form.draft.generate_audio} onChange={(e) => form.set({ generate_audio: e.target.checked })} />
               Sound

@@ -12,16 +12,14 @@ Everything is a file in this folder: projects in `projects/`, your media in `ass
 
 ## Setup
 
-Requires [Bun](https://bun.sh) and ffmpeg. Put your OpenRouter key in `.env`:
-
-```
-OPENROUTER_API_KEY=sk-or-v1-...
-```
+Requires [Bun](https://bun.sh) and ffmpeg.
 
 ```sh
 bun install
 bun run ui        # http://127.0.0.1:5170  (bun run ui:dev reloads while you change the code)
 ```
+
+Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter.ai/settings/keys). It is checked, then saved to `.env` in this folder; you can also write `OPENROUTER_API_KEY=sk-or-v1-...` there yourself.
 
 ## The editor
 
@@ -48,6 +46,11 @@ bun run ui        # http://127.0.0.1:5170  (bun run ui:dev reloads while you cha
 - A model menu lists the cheapest models first and greys out the ones that can't do what the node is wired for (for example, a model that can't start from an image).
 
 **Top bar**: undo and redo (`⌘Z`, `⇧⌘Z`; they also undo what your agent did), today's spending against your daily limit, **Generate all missing**, and **Export video**, which renders the full-quality file to `output/<project>/reel.mp4`. The **⋯** menu duplicates or deletes the project, or saves it as a workflow.
+
+**Settings** (top right on the home screen, the gear in the editor's top bar)
+- *Providers*: connect or disconnect a provider, check a connection, and see what a second of video costs through each. A key is checked before it is saved, and a key that doesn't work never replaces one that does. The page only ever shows the last four characters of a saved key.
+- *Connect your agent*: the exact command and config for Claude Code, Claude Desktop and other MCP clients, with this folder's paths filled in.
+- *Spending*: the daily limit and what is left of it today. The limit can be switched off; the meter then disappears from the editor's top bar.
 
 **Storyboard** (tab next to Canvas) is where an agent's plan lives: you approve it, then each shot's image, then each clip, then the cut. Details below.
 
@@ -77,9 +80,20 @@ A workflow is a JSON file in `workflows/`: a project's nodes, timeline and layou
 
 *Save as a workflow* in a project's ⋯ menu writes your own.
 
+## Providers
+
+| provider | what it adds | how it charges |
+|---|---|---|
+| **OpenRouter** (needed) | every node: images, video, voices, music, the prompt helper | pay as you go from credit you top up |
+| **Kling, direct** (optional) | Kling 4.0 Flash (up to 20 s, always with sound, up to 9 reference images, write `@image_1` in the prompt to point at one) and Kling 2.5 Turbo (animates a start image) | prepaid packs of units that expire: trial packs from $9 for 30 days, standard packs from $500 for 180 days |
+
+Going direct is about which models you can reach, not about price. In November 2026 a second of 720p video cost $0.03 with the cheapest models on OpenRouter (Veo 3.1 Lite, Grok Imagine Video 1.5 Lite), $0.042 with Kling 2.5 Turbo and $0.094 with Kling 4.0 Flash at Kling's list prices. Settings shows the current comparison. A direct provider's models appear in the model menus once its key is saved, marked *direct*.
+
+A provider is a small driver: an entry in `src/providers/index.ts` (name, key, a free connection check) and, for video, three functions in the shape of `src/providers/kling.ts`: start a job, report on it, download the result.
+
 ## Let your AI agent do it (MCP)
 
-Copy `.mcp.example.json` to `.mcp.json` (use the absolute path to `src/mcp.ts` if your client doesn't start servers from this folder), approve it once, then ask something like:
+Settings → *Connect your agent* has the command for your client with this folder's paths filled in. By hand: copy `.mcp.example.json` to `.mcp.json` (use the absolute path to `src/mcp.ts` if your client doesn't start servers from this folder), approve it once, then ask something like:
 
 > Make a 12 second reel for my coffee brand from assets/bag.png: three shots, a voiceover, music. Keep it under $1.
 
@@ -123,7 +137,7 @@ You give verdicts in the editor (the agent waits with `wait_for_review`) or tell
 
 - In the editor nothing paid runs on one click, and every button shows its price first.
 - For the agent: paid runs are refused until you approve the plan, and a shot's clip is refused until you approve its still. Every paid call must pass `max_cost_usd` and is refused if the estimate is higher.
-- A daily budget (`config.json` → `dailyBudgetUsd`, default $5) covers the editor and the agent. Runs still in progress count against it.
+- A daily limit (Settings → *Spending*, or `config.json` → `dailyBudgetUsd`; default $5) covers the editor and the agent. Runs still in progress count against it. It can be switched off there (`dailyBudgetEnabled: false`); the per-call maximum for the agent stays.
 - Every paid generation is logged to `.cache/ledger.jsonl`.
 
 ## CLI
@@ -155,10 +169,14 @@ src/mcp.ts        MCP server (stdio)
 src/cli.ts        command line
 src/core/         engine and cache, projects and undo history, timeline timing and render, storyboard, workflows
 src/nodes/        node definitions (settings, description, run)
-src/providers/    OpenRouter client (video, image, speech, music, text; model capabilities and prices)
+src/providers/    providers and their keys: OpenRouter (video, image, speech, music, text; capabilities and prices) and Kling direct (video)
 ui/               the editor (React + React Flow, bundled by Bun, no build step)
 workflows/        saved workflows
 projects/         one folder per project        (yours; not in git)
 assets/           your media; assets/fonts/ for extra fonts   (yours; not in git)
 docs/ROADMAP.md   what is planned
 ```
+
+## License
+
+[MIT](LICENSE).
