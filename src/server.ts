@@ -229,6 +229,31 @@ const server = Bun.serve({
         return Promise.all(files.map(async (f) => studio.saveAsset(f.name, await f.arrayBuffer())));
       }),
     },
+    // copy a video you like: analyze it (free), price the draft, draft the plan (paid, cents)
+    "/api/analyze": {
+      POST: api(async (req) => {
+        const b = (await req.json()) as { path: string; project?: string; notes?: string };
+        if (!safePath(b.path)) throw new Error("Pick a video from Your media.");
+        const analysis = await studio.analyzeMedia(b.path);
+        const draft = await studio.estimateReferenceDraft(b.path, { project: b.project, notes: b.notes })
+          .catch((e) => ({ error: e instanceof Error ? e.message : String(e) }));
+        return { ...analysis, draft };
+      }),
+    },
+    "/api/analyze/estimate": {
+      POST: api(async (req) => {
+        const b = (await req.json()) as { path: string; project?: string; notes?: string };
+        if (!safePath(b.path)) throw new Error("Pick a video from Your media.");
+        return studio.estimateReferenceDraft(b.path, { project: b.project, notes: b.notes });
+      }),
+    },
+    "/api/projects/:name/draft-from-reference": {
+      POST: api(async (req) => {
+        const b = (await req.json()) as { path: string; maxCostUsd: number; notes?: string };
+        if (!safePath(b.path)) throw new Error("Pick a video from Your media.");
+        return studio.draftFromReference(req.params.name, b.path, { maxCostUsd: b.maxCostUsd, notes: b.notes });
+      }),
+    },
     "/api/luts": {
       GET: api(() => studio.listLuts()),
       POST: api(async (req) => {

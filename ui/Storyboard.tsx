@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, mediaUrl, secs, thumbUrl, type ItemView, type ShotView, type Stage, type StepView, type Storyboard as SB } from "./api";
+import { CopyVideo } from "./CopyVideo";
 import { outputKind, useStudio } from "./studio";
 
 /**
@@ -10,6 +11,8 @@ import { outputKind, useStudio } from "./studio";
 export function StoryboardView() {
   const s = useStudio();
   const sb = s.project.storyboard;
+  const [copying, setCopying] = useState(false);
+  if (!sb && copying) return <div className="board"><CopyVideo onClose={() => setCopying(false)} /></div>;
   if (!sb) {
     return (
       <div className="board board-empty">
@@ -21,6 +24,7 @@ export function StoryboardView() {
             You approve it or ask for changes, then it makes one image per shot for you to check, and only then the video.
           </p>
           <p className="hint">Nothing that costs money runs for your agent until you approve the plan.</p>
+          <p>Or start from a video you like: <button type="button" className="btn small" onClick={() => setCopying(true)}>Copy a video you like</button></p>
         </div>
       </div>
     );
@@ -30,11 +34,13 @@ export function StoryboardView() {
     <div className="board">
       <Stepper sb={sb} />
       <TurnLine sb={sb} />
+      {copying && <CopyVideo onClose={() => setCopying(false)} />}
 
       <section className="board-plan" aria-labelledby="plan-h">
         <div className="board-section-head">
           <h2 id="plan-h">Plan</h2>
           <span className="muted">{still ? `${sb.shots.length} ${sb.shots.length === 1 ? "image" : "images"}` : planLength(sb)}</span>
+          {!copying && <button type="button" className="link-btn copy-open" onClick={() => setCopying(true)}>Copy a video you like</button>}
         </div>
         <p className="brief">{sb.brief}</p>
         {sb.script && <blockquote className="script">{sb.script}</blockquote>}

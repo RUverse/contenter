@@ -315,6 +315,13 @@ export const api = {
   speechModels: () => call<SpeechModel[]>("GET", "/api/models?kind=speech"),
   musicModels: () => call<MusicModel[]>("GET", "/api/models?kind=music"),
   assets: () => call<Asset[]>("GET", "/api/assets"),
+  /** Copy a video you like: its takes, cuts, camera moves, frames and sound (free, cached), and what drafting a plan from it costs. */
+  analyze: (path: string, project?: string, notes?: string) => call<Analysis>("POST", "/api/analyze", { path, project, notes }),
+  draftEstimate: (path: string, project: string, notes?: string) =>
+    call<DraftEstimate>("POST", "/api/analyze/estimate", { path, project, notes }),
+  /** Paid (cents): a vision model writes the project's plan from the video, one shot per take. */
+  draftFromReference: (project: string, body: { path: string; maxCostUsd: number; notes?: string }) =>
+    call<{ storyboard: Storyboard; model: string; cost_usd: number; estimated_cost_usd: number }>("POST", `${P(project)}/draft-from-reference`, body),
   upload: (files: File[]) => {
     const form = new FormData();
     for (const f of files) form.append("file", f);
@@ -330,6 +337,31 @@ export const api = {
 
 /** A color look file for Adjust colors: built in (luts/) or the user's own (assets/). */
 export interface Lut { path: string; name: string; builtIn: boolean }
+
+/** A video taken apart to copy it (src/core/analyze.ts). Times in seconds; files relative to the Contenter folder. */
+export interface Analysis {
+  file: string;
+  duration: number; fps: number; width: number; height: number;
+  hasAudio: boolean;
+  loudnessLufs: number | null;
+  /** cut and dissolve start a new take; a fast move (snap-zoom, whip-pan, push-in) happens inside one. */
+  boundaries: { time: number; kind: "cut" | "dissolve" | "fast_move"; score: number; start?: number; end?: number }[];
+  /** Continuous takes: one generated clip each. */
+  takes: { start: number; end: number; seconds: number; moves: number; keyframes: { time: number; file: string }[] }[];
+  contactSheet: string;
+  spectrogram: string | null;
+  audio: {
+    loudnessLufs: number | null; loudnessRange: number | null; truePeakDb: number | null;
+    silence: { start: number; end: number }[];
+    hits: { time: number; strength: number }[];
+    shares: { speech: number; music: number; effects: number; silence: number };
+    kind: "speech" | "music" | "effects" | "silent";
+  } | null;
+  summary: string;
+  /** What drafting a plan from it costs, or why it can't be priced. */
+  draft: DraftEstimate | { error: string };
+}
+export interface DraftEstimate { model: string; takes: number; frames: number; estimated_cost_usd: number }
 
 export const mediaUrl = (path: string, version?: string | number) =>
   `/media?p=${encodeURIComponent(path)}${version ? `&v=${version}` : ""}`;

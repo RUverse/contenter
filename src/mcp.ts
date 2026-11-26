@@ -35,6 +35,7 @@ Look (free, any time after motion): to match a period or filmic look, end each c
 get_storyboard always says the stage and what is next. Every verdict is tied to exactly what the user saw: when you change a planned shot, a node or the cut, that item waits for the user again.
 A still ad uses kind "still": each shot is one finished image (media.fit to the size, media.text for the headline or price); it is done when all images are approved. Files land in output/<project>/.
 If the user only wants a quick edit to an existing project (retime a clip, change a prompt), just do it; the storyboard is for making new pieces.
+When the user wants a video like one they have, analyze_media it first: plan one shot per continuous take (each take is one video generation; fast camera moves stay inside their take), then draft_from_reference writes that plan for cents (or write it yourself with set_storyboard), and compare checks your clips against the reference.
 
 Running: estimate, then run_nodes with max_cost_usd >= the estimate. Video takes ~20s-5min; if status is "running", call get_run. Check every result with preview before building on it: change the prompt, bump "take" for another try, or trim it on the timeline.
 
@@ -353,6 +354,73 @@ server.registerTool("preview", {
   return new RawContent([
     { type: "image", data: Buffer.from(p.jpeg).toString("base64"), mimeType: "image/jpeg" },
     text({ ...p.media, frame_times_s: p.times }),
+  ]);
+}));
+
+// ------------------------------------------------------------ copy a video
+
+server.registerTool("analyze_media", {
+  title: "Analyze a video to copy",
+  description:
+    "Free and local. Takes a reference video apart: its continuous takes (each one is one video generation), the hard cuts and crossfades " +
+    "between them, and the fast camera moves inside a take (snap-zooms, whip-pans, push-ins, fast action) that a plain scene detector " +
+    "mistakes for cuts. Also a few frames per take (JPEG paths), loudness (LUFS), silences, sudden sounds, whether the sound is speech, " +
+    "music or effects, and a spectrogram. Returns the analysis, what drafting a plan from it would cost, and a contact sheet image " +
+    "(a row of frames per take; white lines are cuts, yellow marks are fast moves). Cached per file content.",
+  inputSchema: {
+    path: z.string().describe("the video: absolute, or relative to the Contenter folder (e.g. assets/reference.mp4)"),
+    project: z.string().optional().describe("the project the copy is for, so the draft price fits its format"),
+  },
+  annotations: readOnly,
+}, handler(async (a) => {
+  const analysis = await studio.analyzeMedia(a.path);
+  const draft = await studio.estimateReferenceDraft(a.path, { project: a.project }).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }));
+  const sheet = await Bun.file(`${ROOT}/${analysis.contactSheet}`).arrayBuffer();
+  return new RawContent([
+    { type: "image", data: Buffer.from(sheet).toString("base64"), mimeType: "image/jpeg" },
+    text({ ...analysis, draft_from_reference: draft }),
+  ]);
+}));
+
+server.registerTool("draft_from_reference", {
+  title: "Draft the plan from a reference video",
+  description:
+    "Paid, a few cents: sends each take's frames and the measured timings of a reference video to a vision model, which writes the " +
+    "project's storyboard: a brief with one shared style suffix for every still prompt, and one shot per continuous take whose seen " +
+    "field holds the still prompt (the opening frame), the motion in that one take (with its fast camera moves) and its sound, at the " +
+    "take's measured length. It replaces the project's plan, which then waits for the user's approval as usual. analyze_media first; " +
+    "its draft_from_reference field has the price. Revise the result with set_storyboard like any plan.",
+  inputSchema: {
+    project,
+    path: z.string().describe("the reference video: absolute, or relative to the Contenter folder"),
+    notes: z.string().optional().describe("what the user wants different, e.g. their own product, character or setting; leave out to copy as is"),
+    model: z.string().optional().describe("an OpenRouter chat model that takes images (default: visionModel in config.json)"),
+    max_cost_usd: z.number().min(0).describe("hard cap for this call; use the price from analyze_media"),
+  },
+  annotations: paid,
+}, handler(async (a) => studio.draftFromReference(a.project, a.path, { maxCostUsd: a.max_cost_usd, model: a.model, notes: a.notes })));
+
+server.registerTool("compare", {
+  title: "Compare frames side by side",
+  description:
+    "Free. One picture with frames side by side, each from a node's output, the rendered reel or a file, at a time you choose: e.g. the " +
+    "reference video's frame next to your clip at the matching moment, to judge a remake. Items are labelled with their node id or file name.",
+  inputSchema: {
+    project,
+    items: z.array(z.object({
+      node: z.string().optional().describe('node id, or "reel"'),
+      path: z.string().optional().describe("a file instead of a node: absolute, or relative to the Contenter folder"),
+      time: z.number().min(0).optional().describe("seconds into a video (default: its middle)"),
+      label: z.string().optional().describe("caption under the frame (default: node id or file name)"),
+    }).strict()).min(1).max(8),
+    width: z.number().int().min(120).max(720).optional().describe("px per frame, default 360"),
+  },
+  annotations: readOnly,
+}, handler(async (a) => {
+  const c = await studio.compare(a.project, a.items, a.width ?? 360);
+  return new RawContent([
+    { type: "image", data: Buffer.from(c.jpeg).toString("base64"), mimeType: "image/jpeg" },
+    text({ items: c.items }),
   ]);
 }));
 
