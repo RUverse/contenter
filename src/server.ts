@@ -11,6 +11,7 @@ import { Studio } from "./app.ts";
 import { ROOT, setupEnv } from "./core/env.ts";
 import { filmstrip, thumbnail } from "./core/preview.ts";
 import { providerStatus } from "./providers/index.ts";
+import type { TakesRequest } from "./takes.ts";
 
 await setupEnv();
 const studio = new Studio(ROOT);
@@ -174,6 +175,22 @@ const server = Bun.serve({
     "/api/projects/:name/nodes/:id/restore": { POST: api((req) => studio.restorePrevious(req.params.name, req.params.id)) },
     "/api/projects/:name/nodes/:id/improve": {
       POST: api(async (req) => studio.improvePrompt(req.params.name, req.params.id, ((await req.json()) as { text: string }).text)),
+    },
+    "/api/projects/:name/nodes/:id/takes": {
+      GET: api((req) => studio.takes.list(req.params.name, req.params.id)),
+      POST: api(async (req) => {
+        const b = (await req.json()) as TakesRequest & { maxCostUsd: number; allowUnknownCost?: boolean };
+        const run = await studio.takes.start(req.params.name, req.params.id, { variants: b.variants, count: b.count }, {
+          maxCostUsd: b.maxCostUsd, allowUnknownCost: b.allowUnknownCost,
+        });
+        return studio.summarizeRun(run);
+      }),
+    },
+    "/api/projects/:name/nodes/:id/takes/estimate": {
+      POST: api(async (req) => studio.takes.estimate(req.params.name, req.params.id, (await req.json()) as TakesRequest)),
+    },
+    "/api/projects/:name/nodes/:id/takes/pick": {
+      POST: api(async (req) => studio.takes.pick(req.params.name, req.params.id, ((await req.json()) as { take: string | number }).take)),
     },
     "/api/projects/:name/timeline/:id": {
       DELETE: api((req) => studio.removeTimelineItem(req.params.name, req.params.id)),

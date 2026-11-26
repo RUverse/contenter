@@ -2,6 +2,7 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { z } from "zod";
 import { recordSpend } from "./ledger.ts";
+import { recordTake } from "./takes.ts";
 import type { Graph, Media, NodeContext, NodeDef } from "./types.ts";
 
 /** Stable JSON: object keys sorted, so param order never changes a cache key. */
@@ -47,6 +48,11 @@ export interface LastResult {
 export interface RunOptions {
   project: string;
   log?: (msg: string) => void;
+  /**
+   * Nodes run with settings other than their saved ones (takes, on a copy of the graph): their
+   * results are recorded as takes but not noted as the node's last result.
+   */
+  variants?: string[];
 }
 
 export interface RunResult {
@@ -251,7 +257,18 @@ export class Engine {
             const metaTmp = `${this.metaPath(key)}.${process.pid}.tmp`;
             await Bun.write(metaTmp, JSON.stringify(stored));
             await rename(metaTmp, this.metaPath(key));
-            await this.writeLast(opts.project, id, { key, params: node.params ?? {}, inputs: node.inputs ?? {}, media: stored }).catch(() => {});
+            if (!opts.variants?.includes(id)) {
+              await this.writeLast(opts.project, id, { key, params: node.params ?? {}, inputs: node.inputs ?? {}, media: stored }).catch(() => {});
+            }
+            if (def.paid) {
+              // every paid result, so it can be compared with other takes and picked again later
+              const inputKeys = Object.fromEntries(await Promise.all(Object.entries(node.inputs ?? {}).map(async ([name, src]) => [name, await keyOf(src)] as const)));
+              const model = typeof node.params?.model === "string" ? node.params.model : undefined;
+              await recordTake(this.root, opts.project, id, {
+                key, type: node.type, params: node.params ?? {}, inputs: node.inputs ?? {}, input_keys: inputKeys, media: stored,
+                ...(model ? { model } : {}), ...(nodeCost ? { cost: nodeCost } : {}), at: new Date().toISOString(),
+              }).catch((e) => log(`[${id}] could not record this take: ${e}`));
+            }
             log(`[${id}] done in ${((performance.now() - started) / 1000).toFixed(1)}s`);
             return stored;
           } finally {

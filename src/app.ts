@@ -25,6 +25,7 @@ import {
 } from "./providers/openrouter.ts";
 import { getSecret, setSecret } from "./core/secrets.ts";
 import { KLING_MODELS } from "./providers/kling.ts";
+import { Takes } from "./takes.ts";
 
 const ConfigSchema = z.object({
   dailyBudgetUsd: z.number().min(0).default(5),
@@ -815,6 +816,8 @@ export class Studio {
         ...(def?.paid && status === "not run"
           ? { cost: await Promise.resolve(def.estimateCost?.(n.params ?? {}) ?? null).catch(() => null) }
           : {}),
+        // how many versions it has made (src/takes.ts), for the "3 takes" badge
+        ...(def?.paid ? { takes: await this.takes.count(p, s.id, s.cached ? s.media : undefined) } : {}),
       };
     }));
     const layout = this.layout(p, statuses, shape, await this.earlierResults(p, statuses));
@@ -1411,6 +1414,16 @@ export class Studio {
       ...(run.status === "running" ? { hint: "still running; call get_run again (nothing is lost if you wait)" } : {}),
     };
   }
+
+  // ------------------------------------------------------------ takes (src/takes.ts)
+
+  /** Several versions of one node side by side: list them, make more without changing the node, pick one. */
+  readonly takes = new Takes(this, {
+    enforce: (plan, guard) => this.enforce(plan, guard),
+    checkStoryboard: (p, plan) => this.checkStoryboard(p, plan),
+    track: (run) => { this.runs.set(run.id, run); },
+    emit: (run) => this.emitRun(run),
+  });
 
   // ------------------------------------------------------------ prompt helper
 
