@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AutopilotSchema } from "./autopilot.ts";
 import { canonical, sha } from "./engine.ts";
 
 /**
@@ -14,8 +15,11 @@ export const ReviewSchema = z.object({
   note: z.string().optional(),
   /** What was reviewed: plan hash, node cache key or reel fingerprint. */
   key: z.string(),
-  /** "editor": clicked by the user; "agent": recorded by the agent from what the user said in chat. */
-  by: z.enum(["editor", "agent"]),
+  /**
+   * "editor": clicked by the user; "agent": recorded by the agent from what the user said in chat;
+   * "autopilot": approved by the agent itself, under the go-ahead the user gave (see autopilot.ts).
+   */
+  by: z.enum(["editor", "agent", "autopilot"]),
   at: z.string(),
 }).strict();
 
@@ -39,6 +43,8 @@ export const StoryboardSchema = z.object({
   script: z.string().optional().describe("the full script or voiceover, if there is one"),
   shots: z.array(ShotSchema),
   reviews: z.object({ plan: ReviewSchema.optional(), final: ReviewSchema.optional() }).strict().optional(),
+  /** The user's go-ahead for the agent to approve some stages itself. */
+  autopilot: AutopilotSchema.optional(),
 }).strict();
 
 export type Review = z.infer<typeof ReviewSchema>;
@@ -152,10 +158,13 @@ export function viewStoryboard(
   const user = (msg: string) => { userTurn = true; next.push(msg); };
   const agent = (msg: string) => { agentTurn = true; next.push(msg); };
   const label = sb.kind === "still" ? "image" : "still";
+  // stages the user lets the agent approve itself
+  const auto = new Set(sb.autopilot?.approve ?? []);
 
   if (stage === "plan") {
     if (plan.state === "changes") agent(`The user asked for changes to the plan: "${plan.note ?? ""}". Revise it with set_storyboard.`);
     else if (!shots.length) agent("Write the shot list with set_storyboard.");
+    else if (auto.has("plan")) agent("Autopilot is on for the plan: check it against what the user asked for, then approve it yourself (review target \"plan\", on_autopilot: true).");
     else user("Waiting for the user to approve the plan (Storyboard view in the editor, or in this chat). Generate nothing that costs money before that.");
   } else if (stage === "stills" || stage === "motion") {
     const which = stage === "stills" ? "still" : "clip";
@@ -170,6 +179,8 @@ export function viewStoryboard(
           : `${name}: run node "${st.node}".`);
       } else if (st.state === "changes") {
         agent(`${name}: the user asked "${st.note ?? ""}". Change node "${st.node}" (prompt, settings, or bump take) and run it again.`);
+      } else if (st.state === "waiting" && auto.has(which === "still" ? "stills" : "clips")) {
+        agent(`${name}: autopilot is on: look at node "${st.node}" with preview. If it matches the shot, approve it yourself (review "${s.id}.${which}", on_autopilot: true); if not, change the node and run it again.`);
       } else if (st.state === "waiting") {
         user(`${name}: waiting for the user to review node "${st.node}".`);
       }

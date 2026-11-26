@@ -147,7 +147,19 @@ const server = Bun.serve({
       POST: api(async (req) => studio.duplicateProject(req.params.name, ((await req.json().catch(() => ({}))) as { title?: string }).title)),
     },
     "/api/projects/:name/workflow": {
-      POST: api(async (req) => studio.saveAsWorkflow(req.params.name, (await req.json()) as { title: string; description?: string })),
+      POST: api(async (req) => studio.saveAsWorkflow(req.params.name, (await req.json()) as {
+        title: string; description?: string; fields?: { label: string; text: string; multiline?: boolean }[];
+      })),
+    },
+    "/api/projects/:name/autopilot": {
+      // the user's own switch in the editor; approve [] turns it off
+      PUT: api(async (req) => {
+        const b = (await req.json()) as { approve: ("plan" | "stills" | "clips")[]; cap_usd?: number };
+        return studio.setAutopilot(req.params.name, { approve: b.approve ?? [], cap_usd: b.cap_usd, set_in: "editor" });
+      }),
+    },
+    "/api/projects/:name/cap": {
+      PUT: api(async (req) => studio.setProjectCap(req.params.name, ((await req.json()) as { cap_usd: number | null }).cap_usd)),
     },
     "/api/projects/:name/undo": { POST: api((req) => studio.undo(req.params.name)) },
     "/api/projects/:name/redo": { POST: api((req) => studio.redo(req.params.name)) },

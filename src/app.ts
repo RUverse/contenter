@@ -3,7 +3,7 @@ import { basename, extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { Engine, canonical, sha, type NodeStatus, type Plan } from "./core/engine.ts";
 import { describe, kindFromPath, probe } from "./core/ffmpeg.ts";
-import { recordSpend, spentToday } from "./core/ledger.ts";
+import { recordSpend, spentOnProject, spentToday } from "./core/ledger.ts";
 import { contactSheet } from "./core/preview.ts";
 import {
   FormatSchema, MUSIC_SCENE, NODE_ID, TimelineSchema, historyDepth, listProjects, loadProject, projectDir, projectExists,
@@ -25,6 +25,10 @@ import {
 } from "./providers/openrouter.ts";
 import { getSecret, setSecret } from "./core/secrets.ts";
 import { KLING_MODELS } from "./providers/kling.ts";
+import { checkAutopilotReview, orderStages, type Autopilot, type AutopilotStage, type ProjectSpending } from "./core/autopilot.ts";
+import { aboutTime, typicalSeconds } from "./core/durations.ts";
+import { duplicateNodeIn, freeNodeId, renameNodeIn } from "./core/nodeops.ts";
+import type { FieldSpec } from "./core/workflow-fields.ts";
 
 const ConfigSchema = z.object({
   dailyBudgetUsd: z.number().min(0).default(5),
@@ -88,6 +92,8 @@ export interface RunState {
   startedAt: number;
   finishedAt?: number;
   estimate: number;
+  /** How long it usually takes, from earlier runs of the same models (see durations.ts). */
+  expectedSeconds: number;
   spent: number;
   outputs: Record<string, OutputInfo>;
   reel?: { file: string; duration: number; cached: boolean };
@@ -120,6 +126,7 @@ export interface StoryboardPatch {
 }
 
 const usd = (n: number) => `$${n.toFixed(3)}`;
+const dollars = (n: number) => `$${n.toFixed(2)}`;
 const info = (m: Media, file = m.path): OutputInfo => ({
   file, kind: m.kind, width: m.width, height: m.height,
   ...(m.duration ? { duration: Number(m.duration.toFixed(2)) } : {}),
@@ -251,6 +258,20 @@ export class Studio {
       spent_today_usd: Number(spent.toFixed(3)),
       in_flight_usd: Number(reserved.toFixed(3)),
       remaining_usd: dailyBudgetEnabled ? Number(Math.max(0, dailyBudgetUsd - spent - reserved).toFixed(3)) : null,
+    };
+  }
+
+  /** What one project has spent, against its cap when it has one. Runs still in progress count. */
+  async projectSpending(name: string, cap?: number): Promise<ProjectSpending> {
+    const spent = await spentOnProject(this.root, name);
+    const reserved = [...this.runs.values()]
+      .filter((r) => r.status === "running" && r.project === name)
+      .reduce((s, r) => s + Math.max(0, r.estimate - r.spent), 0);
+    return {
+      cap_usd: cap ?? null,
+      spent_usd: Number(spent.toFixed(3)),
+      in_flight_usd: Number(reserved.toFixed(3)),
+      remaining_usd: cap === undefined ? null : Number(Math.max(0, cap - spent - reserved).toFixed(3)),
     };
   }
 
@@ -483,11 +504,19 @@ export class Studio {
     return project;
   }
 
-  async saveAsWorkflow(project: string, meta: { title: string; description?: string }) {
+  /** fields: exact pieces of the project's text that become fill-in fields (see workflow-fields.ts). */
+  async saveAsWorkflow(project: string, meta: { title: string; description?: string; fields?: FieldSpec[] }) {
     const p = await loadProject(this.root, project);
     if (!meta.title.trim()) throw new Error("Give the workflow a name.");
-    const w = await saveWorkflow(this.root, p, { id: slugify(meta.title), title: meta.title.trim(), description: meta.description?.trim() || `Saved from ${p.title ?? p.name}.` });
-    return { id: w.id, title: w.title, file: `workflows/${w.id}.json` };
+    const w = await saveWorkflow(this.root, p, {
+      id: slugify(meta.title), title: meta.title.trim(), description: meta.description?.trim() || `Saved from ${p.title ?? p.name}.`,
+      fields: meta.fields,
+    });
+    return {
+      id: w.id, title: w.title, file: `workflows/${w.id}.json`,
+      fields: w.fields.map((f) => ({ id: f.id, label: f.label, places: w.places[f.id] ?? 0 })),
+      inputs: w.inputs.map((i) => ({ id: i.id, label: i.label, kind: i.kind })),
+    };
   }
 
   // ------------------------------------------------------------ managing projects
@@ -532,6 +561,8 @@ export class Studio {
     const p = await loadProject(this.root, name);
     const newTitle = title?.trim() || `${p.title ?? p.name} copy`;
     const copy: Project = { ...structuredClone(p), name: await this.freeName(newTitle), title: newTitle };
+    // autopilot was the user's go-ahead for the original project only (its cap stays)
+    if (copy.storyboard) delete copy.storyboard.autopilot;
     await saveProject(this.root, copy);
     const out = join(this.root, "output", name);
     if (await stat(out).then((s) => s.isDirectory(), () => false)) await cp(out, join(this.root, "output", copy.name), { recursive: true });
@@ -815,15 +846,19 @@ export class Studio {
         ...(def?.paid && status === "not run"
           ? { cost: await Promise.resolve(def.estimateCost?.(n.params ?? {}) ?? null).catch(() => null) }
           : {}),
+        // how long one run of it usually takes here
+        ...(def?.paid ? { typical_seconds: (await typicalSeconds(this.root, n, true)).seconds } : {}),
       };
     }));
     const layout = this.layout(p, statuses, shape, await this.earlierResults(p, statuses));
     const reel = join(this.root, "output", name, "reel.mp4");
+    const spending = await this.projectSpending(name, p.cap_usd);
     return {
       name: p.name,
       title: p.title ?? p.name,
       format: p.format,
-      storyboard: await this.storyboardView(p, statuses),
+      storyboard: await this.storyboardView(p, statuses, spending),
+      spending,
       nodes,
       timeline: p.timeline,
       layout,
@@ -962,6 +997,46 @@ export class Studio {
       if (p.ui?.positions) delete p.ui.positions[id];
       for (const placed of Object.values(p.ui?.scenePositions ?? {})) delete placed[id];
       return { removed: id, disconnected: users };
+    });
+  }
+
+  /**
+   * Gives a node a new id, everywhere it is named: other nodes' inputs, the timeline, the
+   * storyboard, canvas positions, and its last result and exported file. Its result stays cached.
+   */
+  async renameNode(project: string, id: string, newId: string) {
+    const updated = await this.mutate(project, (p) => renameNodeIn(p, id, newId));
+    await this.engine.moveLast(project, id, newId).catch(() => {});
+    const err = this.nodeErrors.get(`${project}/${id}`);
+    if (err) {
+      this.nodeErrors.delete(`${project}/${id}`);
+      this.nodeErrors.set(`${project}/${newId}`, err);
+    }
+    // the copy in output/<project>/ follows the new name
+    const out = join(this.root, "output", project);
+    for (const f of await readdir(out).catch(() => [] as string[])) {
+      if (f.startsWith(`${id}.`) && !(await Bun.file(join(out, `${newId}${f.slice(id.length)}`)).exists())) {
+        await rename(join(out, f), join(out, `${newId}${f.slice(id.length)}`)).catch(() => {});
+      }
+    }
+    return { renamed: id, to: newId, updated };
+  }
+
+  /**
+   * A copy of a node with the same inputs, to try a variation: params are merged over its settings
+   * (null removes one). scene: the canvas the copy goes on (default: the original's; null = shared).
+   */
+  async duplicateNode(project: string, id: string, opts: { newId?: string; params?: Record<string, unknown>; scene?: string | null } = {}) {
+    return this.mutate(project, async (p) => {
+      const newId = opts.newId ?? freeNodeId(p, id);
+      if (opts.scene && opts.scene !== MUSIC_SCENE && !pictures(p).some((c) => c.id === opts.scene || sceneOfClip(p, c) === opts.scene)
+        && !(p.timeline.audio ?? []).some((a) => a.id === opts.scene)) {
+        throw new Error(`no clip, overlay or sound "${opts.scene}" on the timeline (has: ${pictures(p).map((c) => c.id).join(", ") || "none"})`);
+      }
+      const node = duplicateNodeIn(p, id, newId, { params: opts.params, scene: opts.scene });
+      this.engine.check(p.graph, [newId]);
+      await registry[node.type]!.validate?.((node.params ?? {}) as never, node.inputs ?? {}, false);
+      return { id: newId, copied_from: id, ...node };
     });
   }
 
@@ -1109,7 +1184,9 @@ export class Studio {
     return { key: await h, file };
   }
 
-  private async storyboardView(p: Project, statuses?: NodeStatus[]): Promise<StoryboardView | null> {
+  private async storyboardView(
+    p: Project, statuses?: NodeStatus[], spending?: ProjectSpending,
+  ): Promise<(StoryboardView & { autopilot: Autopilot | null; spending: ProjectSpending }) | null> {
     const sb = p.storyboard;
     if (!sb) return null;
     const linked = [...new Set(sb.shots.flatMap((s) => [s.still, s.clip]).filter((x): x is string => !!x && !!p.graph.nodes[x]))];
@@ -1121,7 +1198,12 @@ export class Studio {
       const key = m ? await keyOf(id).catch(() => null) : null;
       facts.set(id, { exists: true, key, ...(m ? { file: m.path, kind: m.kind } : {}) });
     }));
-    return viewStoryboard(sb, (id) => facts.get(id) ?? { exists: false, key: null }, await this.reelFacts(p.name));
+    return {
+      ...viewStoryboard(sb, (id) => facts.get(id) ?? { exists: false, key: null }, await this.reelFacts(p.name)),
+      // the go-ahead the user gave (null: every stage waits for them), and what the project may still spend
+      autopilot: sb.autopilot ?? null,
+      spending: spending ?? (await this.projectSpending(p.name, p.cap_usd)),
+    };
   }
 
   async getStoryboard(project: string) {
@@ -1158,6 +1240,7 @@ export class Studio {
         ...((patch.script === undefined ? prev?.script : patch.script) ? { script: patch.script ?? prev?.script } : {}),
         shots,
         ...(prev?.reviews ? { reviews: prev.reviews } : {}),
+        ...(prev?.autopilot ? { autopilot: prev.autopilot } : {}),
       });
       if (!parsed.success) throw new Error(`invalid storyboard:\n${z.prettifyError(parsed.error)}`);
       const next = parsed.data;
@@ -1183,12 +1266,14 @@ export class Studio {
 
   /**
    * Record the user's verdict on what is there right now. by "editor" = the user clicked it;
-   * by "agent" = the agent passes on what the user said in chat.
+   * by "agent" = the agent passes on what the user said in chat; by "autopilot" = the agent
+   * approves it itself, which only the stages the user put on autopilot allow.
    */
   async review(project: string, target: ReviewTarget, verdict: "approved" | "changes" | "clear", note: string | undefined, by: Review["by"]) {
     await this.mutate(project, async (p) => {
       const sb = p.storyboard;
       if (!sb) throw new Error("this project has no storyboard yet");
+      if (by === "autopilot") checkAutopilotReview(sb.autopilot, target, verdict);
       if (verdict === "changes" && !note?.trim()) throw new Error("say what should change (note)");
       let key: string | null;
       let put: (r: Review | undefined) => void;
@@ -1216,6 +1301,52 @@ export class Studio {
       else put({ status: verdict, ...(note?.trim() ? { note: note.trim() } : {}), key, by, at: new Date().toISOString() });
     });
     return this.getStoryboard(project);
+  }
+
+  /**
+   * Turns autopilot on (the stages the agent may approve itself) or off (approve: []). cap_usd sets
+   * the project's spending cap; autopilot is only on with a cap. From the chat (set_in "chat"),
+   * user_said is the user's instruction word for word, and the editor shows it.
+   */
+  async setAutopilot(project: string, opts: { approve: AutopilotStage[]; cap_usd?: number; user_said?: string; set_in: Autopilot["set_in"] }) {
+    await this.mutate(project, (p) => {
+      if (opts.cap_usd !== undefined && (!Number.isFinite(opts.cap_usd) || opts.cap_usd < 0)) throw new Error("The cap must be zero or more dollars.");
+      const said = opts.user_said?.trim();
+      if (opts.set_in === "chat" && (!said || said.length < 4)) {
+        throw new Error("Quote the user's instruction word for word in user_said. Only set autopilot or a cap when the user asked for it in their own words.");
+      }
+      if (opts.cap_usd !== undefined) p.cap_usd = opts.cap_usd;
+      if (!opts.approve.length) {
+        if (p.storyboard) delete p.storyboard.autopilot;
+        return;
+      }
+      if (!p.storyboard) throw new Error("This project has no storyboard yet. Write the plan first (set_storyboard), then turn autopilot on.");
+      if (!p.cap_usd) throw new Error("Autopilot needs a spending cap for this project. Ask the user how much it may spend in all, and pass it as cap_usd.");
+      p.storyboard.autopilot = {
+        approve: orderStages(opts.approve),
+        ...(said ? { user_said: said } : {}),
+        set_at: new Date().toISOString(),
+        set_in: opts.set_in,
+      };
+    });
+    const p = await loadProject(this.root, project);
+    return (await this.storyboardView(p)) ?? { autopilot: null, spending: await this.projectSpending(project, p.cap_usd) };
+  }
+
+  /** Sets the most this project may spend in all, or removes the cap (null). Autopilot can't run without one. */
+  async setProjectCap(project: string, cap: number | null) {
+    const p = await this.mutate(project, (p) => {
+      if (cap === null) {
+        if (p.storyboard?.autopilot) throw new Error("Autopilot needs a cap. Turn autopilot off first, or change the cap.");
+        delete p.cap_usd;
+      } else {
+        if (!Number.isFinite(cap) || cap < 0) throw new Error("The cap must be zero or more dollars.");
+        if (p.storyboard?.autopilot && cap === 0) throw new Error("Autopilot needs a cap above $0. Turn autopilot off first.");
+        p.cap_usd = cap;
+      }
+      return p;
+    });
+    return this.projectSpending(project, p.cap_usd);
   }
 
   /** Waits until the user records a verdict (in the editor) or the time is up. */
@@ -1271,7 +1402,30 @@ export class Studio {
     const p = await loadProject(this.root, project);
     const targets = nodes?.length ? nodes : this.defaultTargets(p);
     const plan = await this.engine.plan(p.graph, targets);
-    return { targets, ...this.planInfo(plan), budget: await this.budget() };
+    const expected = await this.expectedSeconds(p, plan);
+    return {
+      targets, ...this.planInfo(plan),
+      // how long it usually takes, from earlier runs of these models here (0: nothing to run)
+      expected_seconds: expected,
+      ...(expected ? { usually_takes: aboutTime(expected) } : {}),
+      budget: await this.budget(), project_budget: await this.projectSpending(p.name, p.cap_usd),
+    };
+  }
+
+  /**
+   * How long a plan usually takes: each node's typical time (see durations.ts), along the longest
+   * chain of nodes that wait for each other. Independent branches run side by side.
+   */
+  private async expectedSeconds(p: Project, plan: Plan): Promise<number> {
+    const finish = new Map<string, number>();
+    for (const id of plan.needed) {
+      const node = p.graph.nodes[id]!;
+      const def = registry[node.type];
+      const start = Math.max(0, ...Object.values(node.inputs ?? {}).map((src) => finish.get(src) ?? 0));
+      const own = !plan.toRun.includes(id) || def?.cache === false ? 0 : (await typicalSeconds(this.root, node, !!def?.paid)).seconds;
+      finish.set(id, start + own);
+    }
+    return Math.round(Math.max(0, ...finish.values()));
   }
 
   private planInfo(plan: Plan) {
@@ -1283,7 +1437,7 @@ export class Studio {
     };
   }
 
-  private async enforce(plan: Plan, guard: SpendGuard) {
+  private async enforce(plan: Plan, guard: SpendGuard, p: Project) {
     if (guard === "unlimited") return;
     if (plan.unknownCost.length && !guard.allowUnknownCost) {
       throw new Error(`cannot estimate the cost of ${plan.unknownCost.join(", ")} (token-priced model). ` +
@@ -1297,6 +1451,14 @@ export class Studio {
       throw new Error(`daily budget: ${usd(b.spent_today_usd)} spent today (+${usd(b.in_flight_usd)} in flight) of ` +
         `${usd(b.daily_budget_usd)}; this run (~${usd(plan.estimate)}) would exceed it. Nothing was run. ` +
         "The user can raise the daily limit, or switch it off, in the editor's Settings.");
+    }
+    if (p.cap_usd !== undefined && (plan.estimate > 0 || plan.unknownCost.length)) {
+      const s = await this.projectSpending(p.name, p.cap_usd);
+      if (plan.estimate > s.remaining_usd! + 1e-9 || s.remaining_usd! <= 0) {
+        throw new Error(`This project's spending cap is ${dollars(p.cap_usd)}. ${dollars(s.spent_usd)} is spent` +
+          `${s.in_flight_usd ? ` and ${dollars(s.in_flight_usd)} is being generated` : ""}, so ${dollars(s.remaining_usd!)} is left, ` +
+          `and this would cost about ${dollars(plan.estimate)}. Nothing was run. The cap can be raised in the editor's Storyboard tab.`);
+      }
     }
   }
 
@@ -1316,13 +1478,14 @@ export class Studio {
       for (const t of p.timeline.texts) if (t.font && !fontExists(this.root, t.font)) throw new Error(`font "${t.font}" not found`);
     }
     const plan = await this.engine.plan(p.graph, targets);
-    await this.enforce(plan, opts.guard);
+    await this.enforce(plan, opts.guard, p);
     if (opts.guard !== "unlimited" && opts.guard.storyboard) await this.checkStoryboard(p, plan);
 
     const run: RunState = {
       id: `run_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       project, kind: opts.render ? "reel" : "nodes", targets, status: "running",
-      startedAt: Date.now(), estimate: plan.estimate, spent: 0, outputs: {}, errors: {}, log: [],
+      startedAt: Date.now(), estimate: plan.estimate, expectedSeconds: await this.expectedSeconds(p, plan),
+      spent: 0, outputs: {}, errors: {}, log: [],
       promise: Promise.resolve(),
     };
     const log = (m: string) => {
@@ -1397,18 +1560,25 @@ export class Studio {
   }
 
   summarizeRun(run: RunState) {
+    const elapsed = Math.round(((run.finishedAt ?? Date.now()) - run.startedAt) / 1000);
+    const usually = run.expectedSeconds ? aboutTime(run.expectedSeconds) : null;
     return {
       run_id: run.id,
       project: run.project,
       status: run.status,
-      elapsed_s: Math.round(((run.finishedAt ?? Date.now()) - run.startedAt) / 1000),
+      elapsed_s: elapsed,
+      expected_seconds: run.expectedSeconds,
       estimated_cost_usd: Number(run.estimate.toFixed(3)),
       spent_usd: Number(run.spent.toFixed(3)),
       outputs: run.outputs,
       ...(run.reel ? { reel: run.reel } : {}),
       ...(Object.keys(run.errors).length ? { errors: run.errors } : {}),
       log_tail: run.log.slice(-12),
-      ...(run.status === "running" ? { hint: "still running; call get_run again (nothing is lost if you wait)" } : {}),
+      ...(run.status === "running" ? {
+        hint: `still running (${elapsed} s so far)` +
+          (!usually ? "" : elapsed <= run.expectedSeconds * 1.2 ? `; this usually takes ${usually} in all` : `; taking longer than usual (${usually})`) +
+          "; call get_run again with wait_seconds (nothing is lost if you wait)",
+      } : {}),
     };
   }
 
@@ -1425,6 +1595,8 @@ export class Studio {
     const { promptModel } = await this.config();
     const b = await this.budget();
     if (b.remaining_usd !== null && b.remaining_usd <= 0) throw new Error("Today's spending limit is used up. Raise it or switch it off in Settings.");
+    const cap = await this.projectSpending(project, p.cap_usd);
+    if (cap.remaining_usd !== null && cap.remaining_usd <= 0) throw new Error("This project's spending cap is used up. Raise it in the Storyboard tab.");
     const wired = Object.keys(node.inputs ?? {});
     const { text: out, cost } = await chat({
       model: promptModel,
