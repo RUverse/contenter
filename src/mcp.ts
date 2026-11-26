@@ -470,6 +470,64 @@ server.registerTool("get_run", {
   annotations: readOnly,
 }, handler(async (a) => studio.waitRun(a.run_id, a.wait_seconds ?? 60)));
 
+// takes: several versions of one node side by side, without copying the node
+
+const takeVariant = z.object({
+  take: z.number().int().min(0).optional().describe("the node's take param (another try with otherwise identical settings); 0 = none"),
+  model: z.string().optional().describe("another model (list_models; it must handle what the node is wired for)"),
+  params: z.record(z.string(), z.unknown()).optional().describe("any other params to change for this take (null removes one), e.g. {prompt: \"...\"}"),
+}).strict();
+
+server.registerTool("run_takes", {
+  title: "Run takes",
+  description: "Make other versions of a generate node to compare, WITHOUT changing its saved params or what it shows: more tries " +
+    "(count), other models or other params (variants). Each runs on a copy of the graph, all in parallel, and is recorded as a take " +
+    "(list_takes); pick_take then makes one the node's result for free. A variant made before is not paid for again. Same spending " +
+    "rules as run_nodes (max_cost_usd, daily budget, storyboard approvals). Use estimate_only first to get the price.",
+  inputSchema: {
+    project,
+    node: z.string(),
+    variants: z.array(takeVariant).min(1).max(8).optional().describe("settings to try, each on top of the node's saved params; default: one, the saved params"),
+    count: z.number().int().min(1).max(8).optional().describe("new tries of each variant (the take number is chosen so each is new); without it a variant made before returns that take"),
+    max_cost_usd: z.number().min(0).describe("hard cap for this call; use the estimate"),
+    allow_unknown_cost: z.boolean().optional(),
+    estimate_only: z.boolean().optional().describe("only say what it would make and cost; spends nothing"),
+    wait_seconds: wait,
+  },
+  annotations: paid,
+}, handler(async (a) => {
+  const req = { variants: a.variants, count: a.count };
+  if (a.estimate_only) return studio.takes.estimate(a.project, a.node, req);
+  const run = await studio.takes.start(a.project, a.node, req, {
+    maxCostUsd: a.max_cost_usd, allowUnknownCost: a.allow_unknown_cost, storyboard: true,
+  }, console.error);
+  const summary = await studio.waitRun(run.id, a.wait_seconds ?? 60);
+  if (summary.status === "running") return summary;
+  const { current_take, takes } = await studio.takes.list(a.project, a.node);
+  return { ...summary, current_take, takes: takes.map(({ params: _, ...t }) => t) };
+}));
+
+server.registerTool("list_takes", {
+  title: "List takes",
+  description: "Every version a generate node has made (normal runs, retakes, run_takes), newest first: n, key, model, cost, when, " +
+    "which one is in use (current), how its params differ from the node's now, and whether it can be picked. A take made from an " +
+    "earlier version of what feeds the node (why_not: inputs) can't be picked. preview a take's file to look at it.",
+  inputSchema: { project, node: z.string() },
+  annotations: readOnly,
+}, handler(async (a) => studio.takes.list(a.project, a.node)));
+
+server.registerTool("pick_take", {
+  title: "Pick take",
+  description: "Make a take the node's result: the node gets that take's params. Free and immediate (it is cached); everything " +
+    "downstream follows as with any change, and a storyboard item showing this node waits for the user's verdict again.",
+  inputSchema: {
+    project,
+    node: z.string(),
+    take: z.union([z.number().int().min(1), z.string()]).describe("the take's n, or its key (6+ characters) from list_takes"),
+  },
+  annotations: edit,
+}, handler(async (a) => studio.takes.pick(a.project, a.node, a.take)));
+
 // ------------------------------------------------------------ look
 
 server.registerTool("preview", {

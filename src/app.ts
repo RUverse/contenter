@@ -34,6 +34,7 @@ import { checkAutopilotReview, orderStages, type Autopilot, type AutopilotStage,
 import { aboutTime, typicalSeconds } from "./core/durations.ts";
 import { duplicateNodeIn, freeNodeId, renameNodeIn } from "./core/nodeops.ts";
 import type { FieldSpec } from "./core/workflow-fields.ts";
+import { Takes } from "./takes.ts";
 
 const ConfigSchema = z.object({
   dailyBudgetUsd: z.number().min(0).default(5),
@@ -908,6 +909,8 @@ export class Studio {
           : {}),
         // how long one run of it usually takes here
         ...(def?.paid ? { typical_seconds: (await typicalSeconds(this.root, n, true)).seconds } : {}),
+        // how many versions it has made (src/takes.ts), for the "3 takes" badge
+        ...(def?.paid ? { take_count: await this.takes.count(p, s.id, s.cached ? s.media : undefined) } : {}),
       };
     }));
     const layout = this.layout(p, statuses, shape, await this.earlierResults(p, statuses));
@@ -1678,6 +1681,16 @@ export class Studio {
         : {}),
     };
   }
+
+  // ------------------------------------------------------------ takes (src/takes.ts)
+
+  /** Several versions of one node side by side: list them, make more without changing the node, pick one. */
+  readonly takes = new Takes(this, {
+    enforce: (plan, guard, p) => this.enforce(plan, guard, p),
+    checkStoryboard: (p, plan) => this.checkStoryboard(p, plan),
+    track: (run) => { this.runs.set(run.id, run); },
+    emit: (run) => this.emitRun(run),
+  });
 
   // ------------------------------------------------------------ prompt helper
 

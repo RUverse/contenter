@@ -503,6 +503,7 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
             : <div className={isAudio ? "snode-placeholder wave" : "snode-placeholder"} aria-hidden="true" />}
           {out && out.kind !== "image" && out.duration ? <span className="snode-badge num">{secs(out.duration)}</span> : null}
           {kind === "video" && <span className="snode-badge sound" title={node.gives.includes("audio") ? "This video has its own sound" : "This video has no sound of its own"}>{node.gives.includes("audio") ? "with sound" : "silent"}</span>}
+          {(node.take_count ?? 0) > 1 && <span className="snode-badge take-count" title="Versions this node has made. Select it to compare them and pick one.">{node.take_count} takes</span>}
           {(visiting || reach > 1) && (
             <span className="snode-badge from" title={reach > 1 ? `Used in ${usedIn(s.project, node.id).join(", ")}. A change here reaches all of them.` : undefined}>
               {visiting ? (node.scene ? `from ${sceneTitle(s.project, node.scene)}` : "shared") : "used"}{reach > 1 ? ` in ${reach} clips` : ""}
