@@ -36,8 +36,8 @@ export interface ProjectNode {
   /** Its last result, when that no longer matches its settings: still shown, marked out of date. */
   previous?: {
     output: OutputInfo;
-    /** What changed since: its own settings, its connections, or something before it. */
-    why: "settings" | "inputs" | "upstream";
+    /** What changed since: its own settings, its connections, something before it, or a library entry it uses. */
+    why: "settings" | "inputs" | "upstream" | "library";
     /** Whether going back to the settings that made it would make it current again. */
     restorable: boolean;
   };
@@ -315,6 +315,18 @@ export const api = {
   speechModels: () => call<SpeechModel[]>("GET", "/api/models?kind=speech"),
   musicModels: () => call<MusicModel[]>("GET", "/api/models?kind=music"),
   assets: () => call<Asset[]>("GET", "/api/assets"),
+  library: () => call<LibraryItem[]>("GET", "/api/library"),
+  saveLibrary: (body: LibrarySave) => call<LibraryItem>("POST", "/api/library", body),
+  updateLibrary: (kind: LibraryKind, id: string, patch: { title?: string; text?: string; notes?: string | null }) =>
+    call<LibraryItem>("PATCH", `/api/library/${kind}/${encodeURIComponent(id)}`, patch),
+  deleteLibrary: (kind: LibraryKind, id: string) =>
+    call<{ removed: string; builtin_back: boolean; still_used_in?: { project: string; nodes: string[] }[] }>("DELETE", `/api/library/${kind}/${encodeURIComponent(id)}`),
+  /** Text with its library tokens filled in, as a node would run with it. */
+  expandText: (text: string) => call<{ text: string }>("POST", "/api/library/expand", { text }),
+  useCharacter: (project: string, id: string) =>
+    call<{ token: string; nodes: { id: string; path: string; added: boolean }[] }>("POST", `${P(project)}/character`, { id }),
+  applyLook: (project: string, clip: string, id: string) =>
+    call<{ clip: string; nodes: string[]; shows: string }>("POST", `${P(project)}/look`, { clip, id }),
   upload: (files: File[]) => {
     const form = new FormData();
     for (const f of files) form.append("file", f);
@@ -330,6 +342,34 @@ export const api = {
 
 /** A color look file for Adjust colors: built in (luts/) or the user's own (assets/). */
 export interface Lut { path: string; name: string; builtIn: boolean }
+
+export type LibraryKind = "style" | "prompt" | "character";
+/** A reusable style, prompt snippet or character (library/). Its token goes in any prompt. */
+export interface LibraryItem {
+  id: string;
+  kind: LibraryKind;
+  title: string;
+  text: string;
+  notes?: string;
+  /** {{kind:id}} */
+  token: string;
+  builtin: boolean;
+  /** Yours, in place of a built-in one with the same id. */
+  replaces_builtin?: boolean;
+  file: string;
+  /** Styles: models it works well with. */
+  models?: { image?: string; video?: string };
+  /** Styles: params for Adjust colors and Film & VHS look. */
+  look?: { adjust?: Record<string, unknown>; film?: Record<string, unknown> };
+  /** Characters: their pictures (file names, and paths from the project root). */
+  images?: string[];
+  paths?: string[];
+  voice?: string;
+}
+export interface LibrarySave {
+  kind: LibraryKind; title: string; text?: string; id?: string; notes?: string;
+  from_node?: { project: string; node: string }; overwrite?: boolean;
+}
 
 export const mediaUrl = (path: string, version?: string | number) =>
   `/media?p=${encodeURIComponent(path)}${version ? `&v=${version}` : ""}`;

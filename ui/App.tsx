@@ -9,6 +9,7 @@ import { ConfirmSpend } from "./ConfirmSpend";
 import { Home } from "./Home";
 import { Inspector } from "./Inspector";
 import { Library } from "./Library";
+import { libraryChanged } from "./libraryForms";
 import { Preview } from "./Preview";
 import { Settings } from "./Settings";
 import { StoryboardView } from "./Storyboard";
@@ -127,6 +128,8 @@ function Editor({ name, notify, openSettings, providersVersion }: { name: string
       if ((JSON.parse((e as MessageEvent).data) as { name: string }).name === name) refresh();
     });
     es.addEventListener("outputs", () => refresh());
+    // a library entry changed: nodes that use it may be out of date
+    es.addEventListener("library", () => { libraryChanged(); refresh(); });
     es.addEventListener("run", (e) => {
       const run = JSON.parse((e as MessageEvent).data) as RunSummary;
       setRuns((rs) => [run, ...rs.filter((r) => r.run_id !== run.run_id)].slice(0, 20));

@@ -3,6 +3,7 @@ import { FILM_BARS, FILM_CONTROLS, FILM_CONTROL_INFO, FILM_PRESETS, resolveFilm,
 import {
   MOTIONS, TRANSITIONS, api, mediaUrl, money, secs, type Clip, type JsonSchema, type Lut, type Overlay, type ProjectNode, type Sound, type TextItem,
 } from "./api";
+import { FullPrompt, SaveAsCharacter } from "./libraryForms";
 import { ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft } from "./nodeform";
 import { Signature } from "./Sig";
 import {
@@ -272,6 +273,7 @@ function NodeInspector({ node }: { node: ProjectNode }) {
       )}
 
       <UsedBy node={node} />
+      <SaveAsCharacter node={node} />
 
       <div className="fields">
         {"model" in props && (
@@ -281,6 +283,7 @@ function NodeInspector({ node }: { node: ProjectNode }) {
           </label>
         )}
         {textKey && <div className="field wide"><PromptBox node={node} form={form} rows={isTextNode ? 3 : 6} labelled /></div>}
+        {textKey && <FullPrompt text={String(draft[textKey] ?? "")} />}
         {isTextNode && <TextStyleFields t={draft as Partial<TextItem>} update={(patch) => set(patch)} />}
         {node.type === "media.load" && (
           <SelectField wide label="File" value={draft.path || null} none="Choose a file" options={imageAssets.filter((a) => !draft.expects || a.kind === draft.expects).map((a) => a.path)}
