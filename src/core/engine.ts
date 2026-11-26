@@ -1,4 +1,4 @@
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { z } from "zod";
 import { recordSpend } from "./ledger.ts";
@@ -44,9 +44,21 @@ export interface LastResult {
   media: Media;
 }
 
+/** Why a node's last run failed, kept next to its last result until it runs fine or its settings change (`key`). */
+export interface LastError {
+  key: string;
+  message: string;
+  /** ISO time it failed. */
+  at: string;
+}
+
 export interface RunOptions {
   project: string;
   log?: (msg: string) => void;
+  /** Called as soon as a node has its result, while the rest of the run goes on. */
+  onNodeDone?: (id: string, media: Media) => void;
+  /** Called as soon as a node fails (once, on the node where it went wrong, not on those after it). */
+  onNodeError?: (id: string, message: string) => void;
 }
 
 export interface RunResult {
@@ -149,6 +161,31 @@ export class Engine {
     await Bun.write(path, JSON.stringify(last));
   }
 
+  private errorPath(project: string, id: string) {
+    return join(this.root, ".cache", "last", project, `${id}.error.json`);
+  }
+
+  /** Every node of a project whose last run failed. Compare `key` with the node's key now: a changed node's error no longer applies. */
+  async readErrors(project: string): Promise<Record<string, LastError>> {
+    const dir = dirname(this.errorPath(project, "x"));
+    const files = (await readdir(dir).catch(() => [] as string[])).filter((f) => f.endsWith(".error.json"));
+    const out: Record<string, LastError> = {};
+    await Promise.all(files.map(async (f) => {
+      try { out[f.slice(0, -".error.json".length)] = (await Bun.file(join(dir, f)).json()) as LastError; } catch {}
+    }));
+    return out;
+  }
+
+  async writeError(project: string, id: string, err: LastError): Promise<void> {
+    const path = this.errorPath(project, id);
+    await mkdir(dirname(path), { recursive: true });
+    await Bun.write(path, JSON.stringify(err));
+  }
+
+  async clearError(project: string, id: string): Promise<void> {
+    await rm(this.errorPath(project, id), { force: true });
+  }
+
   private metaPath(key: string) {
     return join(this.cacheDir, `${key}.json`);
   }
@@ -212,6 +249,9 @@ export class Engine {
     let spent = 0;
     const results = new Map<string, Promise<Media>>();
 
+    // errors already reported, so a failure is reported on the node where it happened, not again on each node after it
+    const reported = new WeakSet<Error>();
+    const failed = new Set<string>();
     const evaluate = (id: string): Promise<Media> => {
       let p = results.get(id);
       if (p) return p;
@@ -237,6 +277,7 @@ export class Engine {
         if (running) return running;
 
         const work = (async () => {
+          await this.clearError(opts.project, id).catch(() => {});
           const tmpFiles: string[] = [];
           let nodeCost = 0;
           const ctx = this.ctx(id, key, node, opts, log, tmpFiles, (c) => { spent += c; nodeCost += c; });
@@ -264,7 +305,21 @@ export class Engine {
         } finally {
           inflight.delete(key);
         }
-      })();
+      })().then((media) => {
+        opts.onNodeDone?.(id, media);
+        return media;
+      }, async (e) => {
+        const err = e instanceof Error ? e : new Error(String(e));
+        if (!reported.has(err)) {
+          reported.add(err);
+          failed.add(id);
+          log(`[${id}] failed: ${err.message}`);
+          const key = await keyOf(id).catch(() => null);
+          if (key) await this.writeError(opts.project, id, { key, message: err.message, at: new Date().toISOString() }).catch(() => {});
+          opts.onNodeError?.(id, err.message);
+        }
+        throw err;
+      });
       results.set(id, p);
       return p;
     };
@@ -277,7 +332,8 @@ export class Engine {
       if (s.status === "fulfilled") media[s.value[0]] = s.value[1];
       else errors[targets[i]!] = s.reason instanceof Error ? s.reason.message : String(s.reason);
     });
-    for (const [id, e] of Object.entries(errors)) log(`error [${id}]: ${e}`);
+    // a target that failed itself has said so already; one that failed because of a node before it says so here
+    for (const [id, e] of Object.entries(errors)) if (!failed.has(id)) log(`error [${id}]: ${e}`);
     return { media, spent, errors };
   }
 
