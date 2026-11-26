@@ -155,12 +155,23 @@ function Editor({ name, notify, openSettings, providersVersion }: { name: string
 
   // ---- running
   const finishedRef = useRef(new Set<string>());
+  const failedRef = useRef(new Set<string>());
   useEffect(() => {
     for (const r of runs) {
-      if (r.project !== name || r.status === "running" || finishedRef.current.has(r.run_id)) continue;
+      if (r.project !== name) continue;
+      // a node that didn't work says so as soon as it fails, in plain words, one per node
+      for (const [id, f] of Object.entries(r.failures ?? {})) {
+        if (failedRef.current.has(`${r.run_id}/${id}`)) continue;
+        failedRef.current.add(`${r.run_id}/${id}`);
+        const node = projectRef.current?.nodes.find((n) => n.id === id);
+        const where = node?.scene && projectRef.current ? sceneTitle(projectRef.current, node.scene) : id;
+        notify(`${where} didn't work: ${f.title}`, "error");
+      }
+      if (r.status === "running" || finishedRef.current.has(r.run_id)) continue;
       finishedRef.current.add(r.run_id);
       if (r.status === "failed") {
-        notify(Object.values(r.errors ?? {}).join("\n") || "That didn't work", "error");
+        const rest = Object.entries(r.errors ?? {}).filter(([id]) => !r.failures?.[id]).map(([, e]) => e);
+        if (rest.length || !Object.keys(r.failures ?? {}).length) notify(rest.join("\n") || "That didn't work", "error");
       } else if (r.reel) {
         setReelVersion(Date.now());
         setPreviewMode("export");

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, mediaUrl, secs, thumbUrl, type ItemView, type ShotView, type Stage, type StepView, type Storyboard as SB } from "./api";
 import { outputKind, useStudio } from "./studio";
+import { FailureNote } from "./Failure";
 
 /**
  * The plan your agent wrote, and where it stands. You approve or ask for changes here, item by
@@ -145,6 +146,9 @@ function ShotCard({ shot, n, sb }: { shot: ShotView; n: number; sb: SB }) {
       ) : null}
 
       <ShotMedia step={step} label={`Shot ${n} ${show}`} aspect={`${s.project.format.width} / ${s.project.format.height}`} />
+      {([["Still", shot.still], ["Clip", shot.clip]] as const).map(([what, st]) => st?.failure
+        ? <FailureNote key={what} node={st.failure.node} failure={st.failure} what={still ? "Image" : what} />
+        : null)}
 
       <dl className="shot-text">
         <div><dt>Seen</dt><dd>{shot.seen}</dd></div>
@@ -168,7 +172,7 @@ function ShotMedia({ step, label, aspect }: { step: StepView; label: string; asp
   if (!step.node || !step.file) {
     return (
       <div className="shot-media empty" style={{ aspectRatio: aspect }}>
-        <span>{step.node ? "Not generated yet" : "No image yet"}</span>
+        <span>{step.failure ? "Didn't work" : step.node ? "Not generated yet" : "No image yet"}</span>
       </div>
     );
   }
@@ -212,7 +216,7 @@ function Step({ label, target, step, shot, field }: { label: string; target: str
     <div className="step">
       <span className="step-label">{label}</span>
       {step.state === "todo"
-        ? <span className="muted">{step.lastNote ? "Being redone" : "Not generated yet"} <span className="step-node">{step.node}</span></span>
+        ? <span className="muted">{step.failure ? "Didn't work" : step.lastNote ? "Being redone" : "Not generated yet"} <span className="step-node">{step.node}</span></span>
         : <Verdict target={target} item={step} compact />}
     </div>
   );
