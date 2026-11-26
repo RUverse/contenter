@@ -321,8 +321,8 @@ export function Timeline() {
             <div className="lane over-lane">
               {overlays.map(({ o, tm, node }) => {
                 const l = overInfo.get(o.id);
-                const out = node?.output;
-                const pic = nodePicture(node);
+                const out = node?.output ?? (l?.stale ? node?.previous?.output : undefined);
+                const pic = out?.file ?? nodePicture(node);
                 let bg: React.CSSProperties = {};
                 if (out?.kind === "video" && out.duration) {
                   const frameW = 44 * (out.width / out.height);
@@ -331,7 +331,7 @@ export function Timeline() {
                 } else if (pic && node?.kind === "image") {
                   bg = { backgroundImage: `url("${thumbUrl(pic, 120)}")`, backgroundSize: "auto 100%", backgroundRepeat: "repeat-x" };
                 }
-                const state = !o.node ? "empty" : l?.ready ? "" : node?.status === "running" ? "pending making" : "pending";
+                const state = !o.node ? "empty" : l?.ready ? "" : node?.status === "running" ? "pending making" : l?.stale ? "stale" : "pending";
                 return (
                   <div key={o.id} role="button" tabIndex={0}
                     className={`clip over ${sel?.kind === "overlay" && sel.id === o.id ? "is-selected" : ""} ${s.scene && l?.scene === s.scene ? "is-open" : ""} ${state}`}
@@ -341,6 +341,7 @@ export function Timeline() {
                     title={`${o.title ?? o.node ?? "Empty overlay"}: covers the main video from ${secs(o.start)} for ${secs(tm.len)}. Drag to move, drag an edge to trim.`}>
                     <span className="clip-label">{o.title ?? o.node ?? "Empty"} <span className="num">{secs(tm.len)}</span></span>
                     {state === "pending" && <span className="clip-note">Not made yet</span>}
+                    {state === "stale" && <span className="clip-note stale" title="Something it is made from changed. It still plays its earlier version until you generate it again.">Out of date</span>}
                     {state === "pending making" && <span className="clip-note"><span className="pulse" aria-hidden="true" />Generating…</span>}
                     {l?.kind === "video" && <span className="trim start" onPointerDown={(e) => dragOverlay(e, o, "in")} />}
                     <span className="trim end" onPointerDown={(e) => dragOverlay(e, o, "out")} />
@@ -361,12 +362,13 @@ export function Timeline() {
                 const node = c.node ? nodes.get(c.node) : undefined;
                 const l = info.get(c.id);
                 const tm = lay.timings[i]!;
-                const out = node?.output;
+                // a clip whose settings changed keeps showing what it made before, marked out of date
+                const out = node?.output ?? (l?.stale ? node?.previous?.output : undefined);
                 // clips that blend into each other meet in the middle of the transition, so every edge stays grabbable
                 const lead = lay.overlap[i]! / 2;
                 const trail = (lay.overlap[i + 1] ?? 0) / 2;
                 const w = (tm.len - lead - trail) * px;
-                const pic = nodePicture(node);
+                const pic = out?.file ?? nodePicture(node);
                 let bg: React.CSSProperties = {};
                 if (out?.kind === "video" && out.duration) {
                   const frameW = LANE_H * (out.width / out.height);
@@ -377,7 +379,7 @@ export function Timeline() {
                 }
                 const selected = sel?.kind === "clip" && sel.id === c.id;
                 const isOpen = !!s.scene && l?.scene === s.scene;
-                const state = !c.node ? "empty" : l?.ready ? "" : node?.status === "running" ? "pending making" : "pending";
+                const state = !c.node ? "empty" : l?.ready ? "" : node?.status === "running" ? "pending making" : l?.stale ? "stale" : "pending";
                 const dx = moving?.id === c.id ? moving.dx : 0;
                 return (
                   <div
@@ -400,6 +402,7 @@ export function Timeline() {
                     {out?.audio && c.volume === 0 ? <span className="clip-note right">sound off</span> : null}
                     {out?.kind === "video" && !out.audio ? <span className="clip-note right">silent</span> : null}
                     {state === "pending" && <span className="clip-note">Not made yet</span>}
+                    {state === "stale" && <span className="clip-note stale" title="Something it is made from changed. It still plays its earlier version until you generate it again.">Out of date</span>}
                     {state === "pending making" && <span className="clip-note"><span className="pulse" aria-hidden="true" />Generating…</span>}
                     {state === "empty" && <span className="clip-note">Empty clip</span>}
                     {l?.kind === "video" && <span className="trim start" onPointerDown={(e) => trimClip(e, i, "in")} />}

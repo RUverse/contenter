@@ -384,6 +384,8 @@ function TopBar({ ctx, onUndo, openSettings }: { ctx: StudioCtx; onUndo(redo?: b
   const b = p.budget;
   const used = Math.min(1, (b.spent_today_usd + b.in_flight_usd) / Math.max(0.01, b.daily_budget_usd));
   const toGenerate = estimate ? estimate.will_run.filter((id) => ctx.types[p.nodes.find((n) => n.id === id)?.type ?? ""]?.paid).length : 0;
+  // how many of those already have a result from before a change
+  const outOfDate = estimate ? estimate.will_run.filter((id) => !!p.nodes.find((n) => n.id === id)?.previous).length : 0;
   const hasEmpty = p.timeline.clips.some((c) => !c.node);
 
   return (
@@ -451,7 +453,9 @@ function TopBar({ ctx, onUndo, openSettings }: { ctx: StudioCtx; onUndo(redo?: b
       {toGenerate > 0 && !busy && (
         <ConfirmSpend
           className="btn" estimate={estimate}
-          label={`Generate ${toGenerate === 1 ? "what's missing" : `all ${toGenerate} missing`}`}
+          label={outOfDate === toGenerate
+            ? `Update ${toGenerate === 1 ? "what's out of date" : `all ${toGenerate} out of date`}`
+            : `Generate ${toGenerate === 1 ? "what's missing" : `all ${toGenerate} missing`}`}
           onRun={() => estimate && ctx.run({ nodes: estimate.targets, estimate })}
         />
       )}

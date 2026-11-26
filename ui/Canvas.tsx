@@ -10,7 +10,7 @@ import { KindIcon } from "./Sig";
 import { MediaSlot, ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft, type NodeDraft } from "./nodeform";
 import {
   TEXT_FIELD, addNode, capabilityOptions, defaultParams, idBaseFor, newNodeId, nextPosition, outputKind, placed, sceneNodes,
-  isPictureScene, sceneResult, sceneTitle, useStudio, type StudioCtx,
+  isPictureScene, sceneResult, sceneTitle, usedIn, useStudio, type StudioCtx,
 } from "./studio";
 
 type StudioNodeData = {
@@ -460,6 +460,8 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
   const form = useNodeDraft(node);
   const [allPorts, setAllPorts] = useState(false);
   const out = node.output;
+  // on how many canvases something takes this node
+  const reach = usedIn(s.project, node.id).length;
   // a result that no longer matches the settings is still shown, marked out of date: it was paid for
   const stale = !out ? node.previous?.output : undefined;
   const src = out?.file ?? stale?.file ?? (node.type === "media.load" && node.params.path ? String(node.params.path) : "");
@@ -498,7 +500,11 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
             : <div className={isAudio ? "snode-placeholder wave" : "snode-placeholder"} aria-hidden="true" />}
           {out && out.kind !== "image" && out.duration ? <span className="snode-badge num">{secs(out.duration)}</span> : null}
           {kind === "video" && <span className="snode-badge sound" title={node.gives.includes("audio") ? "This video has its own sound" : "This video has no sound of its own"}>{node.gives.includes("audio") ? "with sound" : "silent"}</span>}
-          {visiting && <span className="snode-badge from">{node.scene ? `from ${sceneTitle(s.project, node.scene)}` : "shared"}</span>}
+          {(visiting || reach > 1) && (
+            <span className="snode-badge from" title={reach > 1 ? `Used in ${usedIn(s.project, node.id).join(", ")}. A change here reaches all of them.` : undefined}>
+              {visiting ? (node.scene ? `from ${sceneTitle(s.project, node.scene)}` : "shared") : "used"}{reach > 1 ? ` in ${reach} clips` : ""}
+            </span>
+          )}
         </div>
       )}
 

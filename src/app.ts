@@ -606,8 +606,27 @@ export class Studio {
   private static sig = (n: GraphNode) => canonical([n.params ?? {}, n.inputs ?? {}]);
 
   /** Where every clip sits on the timeline, using planned lengths for clips that don't exist yet. */
-  private layout(p: Project, statuses: NodeStatus[], shape: (id: string) => { kind: MediaKind | null }) {
-    const media = Object.fromEntries(statuses.filter((s) => s.media).map((s) => [s.id, s.media!]));
+  /**
+   * For timeline nodes whose result no longer matches their settings: the result they made before.
+   * The timeline and its preview keep showing it (marked out of date) rather than going blank.
+   */
+  private async earlierResults(p: Project, statuses: NodeStatus[]): Promise<Record<string, { media: Media; key: string }>> {
+    const have = new Set(statuses.filter((s) => s.media).map((s) => s.id));
+    const out: Record<string, { media: Media; key: string }> = {};
+    await Promise.all(this.timelineNodes(p).filter((id) => !have.has(id) && p.graph.nodes[id]).map(async (id) => {
+      const last = await this.engine.readLast(p.name, id);
+      if (last) out[id] = { media: last.media, key: last.key };
+    }));
+    return out;
+  }
+
+  private layout(
+    p: Project, statuses: NodeStatus[], shape: (id: string) => { kind: MediaKind | null },
+    earlier: Record<string, { media: Media }> = {},
+  ) {
+    const current = Object.fromEntries(statuses.filter((s) => s.media).map((s) => [s.id, s.media!]));
+    const media = { ...Object.fromEntries(Object.entries(earlier).map(([id, e]) => [id, e.media])), ...current };
+    const stale = (node: string | undefined) => !!node && !current[node] && !!earlier[node];
     const expected = (c: Clip | Overlay) => {
       const kind = c.node ? shape(c.node).kind : null;
       return kind ? { kind, duration: plannedSeconds(p.graph.nodes[c.node!]) } : null;
@@ -617,14 +636,14 @@ export class Studio {
       const m = o.node ? media[o.node] : undefined;
       const kind = m?.kind ?? (o.node ? shape(o.node).kind : null);
       const full = kind === "video" ? m?.duration ?? plannedSeconds(p.graph.nodes[o.node!]) : undefined;
-      return { kind, full, ready: !!m };
+      return { kind, full, ready: !!(o.node && current[o.node]), stale: stale(o.node) };
     };
     const overlays = resolveOverlays(p, media, {}, Infinity, { allowMissing: true, expected }).map((o) => {
       const item = (p.timeline.overlays ?? []).find((x) => x.id === o.id)!;
       const d = describe(item);
       return {
         id: o.id, scene: sceneOfClip(p, item), at: Number(o.start.toFixed(3)), len: Number(o.len.toFixed(3)), overlap: 0,
-        kind: d.kind, ready: d.ready, ...(d.full !== undefined ? { full: Number(d.full.toFixed(3)) } : {}),
+        kind: d.kind, ready: d.ready, ...(d.stale ? { stale: true } : {}), ...(d.full !== undefined ? { full: Number(d.full.toFixed(3)) } : {}),
       };
     });
     return {
@@ -635,7 +654,9 @@ export class Studio {
         const kind = c.media?.kind ?? (clip.node ? shape(clip.node).kind : null);
         return {
           id: c.id, scene: sceneOfClip(p, clip), at: Number(c.at.toFixed(3)), len: Number(c.len.toFixed(3)),
-          overlap: Number(c.overlap.toFixed(3)), kind, ready: !!c.media,
+          overlap: Number(c.overlap.toFixed(3)), kind, ready: !!(clip.node && current[clip.node]),
+          // its result is from before a change: still shown, but it has to be generated again
+          ...(stale(clip.node) ? { stale: true } : {}),
           // length of the source: the real one, or the planned one before it is generated
           ...(kind === "video" ? { full: Number((c.media?.duration ?? plannedSeconds(p.graph.nodes[clip.node!])).toFixed(3)) } : {}),
         };
@@ -661,6 +682,50 @@ export class Studio {
         restorable: why !== "upstream" && Object.values(last.inputs).every((src) => !!p.graph.nodes[src]),
       },
     };
+  }
+
+  /**
+   * Makes everything that takes `from` take `to` instead: every node input, and every clip or
+   * overlay that shows it. Used after deriving a new version of a shared reference (a product
+   * photo with a new label) to put it in every clip at once. `to` itself and what it is made
+   * from are left alone, so it can still be derived from `from`.
+   */
+  async replaceEverywhere(project: string, from: string, to: string) {
+    return this.mutate(project, async (p) => {
+      if (!p.graph.nodes[from]) throw new Error(`node "${from}" not found`);
+      if (!p.graph.nodes[to]) throw new Error(`node "${to}" not found`);
+      if (from === to) throw new Error("Pick a different node.");
+      const { shape } = this.shapes(p, await this.statuses(p, Object.keys(p.graph.nodes)));
+      const [a, b] = [shape(from).kind, shape(to).kind];
+      if (a && b && a !== b) throw new Error(`"${to}" gives ${b}, but "${from}" gives ${a}; they can't stand in for each other.`);
+      const upstream = new Set<string>();
+      const walk = (id: string) => {
+        if (upstream.has(id)) return;
+        upstream.add(id);
+        Object.values(p.graph.nodes[id]?.inputs ?? {}).forEach(walk);
+      };
+      walk(to);
+      const rewired: { node: string; input: string }[] = [];
+      for (const [id, n] of Object.entries(p.graph.nodes)) {
+        if (upstream.has(id)) continue;
+        for (const [input, src] of Object.entries(n.inputs ?? {})) {
+          if (src !== from) continue;
+          n.inputs![input] = to;
+          rewired.push({ node: id, input });
+        }
+      }
+      const shown: string[] = [];
+      for (const c of pictures(p)) {
+        if (c.node !== from) continue;
+        c.node = to;
+        delete c.in;
+        delete c.out;
+        shown.push(c.id);
+      }
+      if (!rewired.length && !shown.length) throw new Error(`Nothing else uses "${from}".`);
+      this.engine.check(p.graph, Object.keys(p.graph.nodes));
+      return { rewired, shown };
+    });
   }
 
   private remembered = new Set<string>();
@@ -722,7 +787,7 @@ export class Studio {
           : {}),
       };
     }));
-    const layout = this.layout(p, statuses, shape);
+    const layout = this.layout(p, statuses, shape, await this.earlierResults(p, statuses));
     const reel = join(this.root, "output", name, "reel.mp4");
     return {
       name: p.name,
@@ -1386,14 +1451,19 @@ export class Studio {
   private async draftNow(name: string) {
     const p = await loadProject(this.root, name);
     await this.runFree(p).catch(() => {});
-    if (!p.timeline.clips.length) return { file: null, duration: 0, pending: [] as string[] };
+    if (!p.timeline.clips.length) return { file: null, duration: 0, pending: [] as string[], stale: [] as string[] };
     const ids = Object.keys(p.graph.nodes);
     const statuses = await this.statuses(p, ids);
     const { shape } = this.shapes(p, statuses);
-    const media = Object.fromEntries(statuses.filter((s) => s.media).map((s) => [s.id, s.media!]));
+    const current = Object.fromEntries(statuses.filter((s) => s.media).map((s) => [s.id, s.media!]));
+    const earlier = await this.earlierResults(p, statuses);
+    const media = { ...Object.fromEntries(Object.entries(earlier).map(([id, e]) => [id, e.media])), ...current };
     const keyOf = this.engine.keys(p.graph);
-    const used = this.timelineNodes(p).filter((id) => media[id]);
-    const keys = Object.fromEntries(await Promise.all(used.map(async (id) => [id, await keyOf(id).catch(() => undefined)] as const)));
+    const used = this.timelineNodes(p).filter((id) => current[id]);
+    const keys: Record<string, string | undefined> = {
+      ...Object.fromEntries(Object.entries(earlier).map(([id, e]) => [id, e.key])),
+      ...Object.fromEntries(await Promise.all(used.map(async (id) => [id, await keyOf(id).catch(() => undefined)] as const))),
+    };
     const expected = (c: Clip | Overlay) => {
       const kind = c.node ? shape(c.node).kind : null;
       return kind ? { kind, duration: plannedSeconds(p.graph.nodes[c.node!]) } : null;
@@ -1414,6 +1484,8 @@ export class Studio {
     return {
       file: relative(this.root, r.path), duration: Number(r.duration.toFixed(3)),
       pending: [...clips, ...overlays].filter((c) => !c.media).map((c) => c.id),
+      // clips playing a result from before their settings changed
+      stale: [...p.timeline.clips, ...(p.timeline.overlays ?? [])].filter((c) => c.node && !current[c.node] && earlier[c.node]).map((c) => c.id),
     };
   }
 

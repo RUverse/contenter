@@ -6,7 +6,8 @@ output/
 !.env.example
 .DS_Store
 
-# your own work stays on this machine: projects, source media, machine-specific MCP config
+# your own work stays on this machine: projects, source media, your settings, machine-specific MCP config
 projects/
 assets/
+config.json
 .mcp.json

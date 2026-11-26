@@ -407,6 +407,42 @@ export function sceneResult(project: Project, scene: string | null): string | un
 export const isPictureScene = (project: Project, scene: string | null) =>
   !!scene && [...project.layout.clips, ...project.layout.overlays].some((c) => c.scene === scene || c.id === scene);
 
+/** What a node is called in a sentence: its title, or the name of the file or slot for your own media. */
+export function nodeName(n: ProjectNode): string {
+  if (n.type !== "media.load") return n.title;
+  return String(n.params.label ?? "") || String(n.params.path ?? "").split("/").pop() || n.title;
+}
+
+/** The nodes that take `id` as an input, with the name of that input. */
+export function consumersOf(project: Project, id: string): { node: ProjectNode; input: string }[] {
+  return project.nodes.flatMap((n) => Object.entries(n.inputs).filter(([, src]) => src === id).map(([input]) => ({ node: n, input })));
+}
+
+/** `id` and everything it is made from. */
+export function upstreamOf(project: Project, id: string): Set<string> {
+  const byId = new Map(project.nodes.map((n) => [n.id, n]));
+  const seen = new Set<string>();
+  const walk = (x: string) => {
+    if (seen.has(x)) return;
+    seen.add(x);
+    Object.values(byId.get(x)?.inputs ?? {}).forEach(walk);
+  };
+  walk(id);
+  return seen;
+}
+
+/** What "use `to` instead of `from` everywhere" would change: every other node that takes `from`. */
+export function replaceTargets(project: Project, from: string, to: string): ProjectNode[] {
+  const skip = upstreamOf(project, to);
+  return [...new Set(consumersOf(project, from).map((c) => c.node))].filter((n) => !skip.has(n.id));
+}
+
+/** The canvases a node's takers live on, by name, for "used in Hook, In use". */
+export function usedIn(project: Project, id: string): string[] {
+  const scenes = new Set(consumersOf(project, id).map((c) => c.node.scene ?? ""));
+  return [...scenes].map((sc) => (sc ? sceneTitle(project, sc) : "shared nodes"));
+}
+
 /** What a sound on the Sound lane is, in a few words. */
 export function soundLabel(project: Project, a: Sound): string {
   const n = project.nodes.find((x) => x.id === a.node);

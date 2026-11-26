@@ -25,9 +25,11 @@ export function Preview() {
   if (mode === "timeline") {
     body = <TimelinePlayer />;
     const pending = s.draft?.pending.length ?? 0;
+    const stale = s.draft?.stale?.length ?? 0;
     caption = !project.timeline.clips.length ? ""
       : s.draftBusy && !s.draft?.file ? "Preparing the preview…"
       : pending ? `${pending} ${pending === 1 ? "clip isn't" : "clips aren't"} made yet and ${pending === 1 ? "shows" : "show"} as grey`
+      : stale ? `${stale} ${stale === 1 ? "clip is" : "clips are"} out of date and ${stale === 1 ? "plays its" : "play their"} earlier version`
       : `Quick preview, ${secs(project.timeline_seconds)}${s.draftBusy ? ", updating…" : ""}`;
   } else if (mode === "export") {
     body = <video key={project.last_render! + s.reelVersion} src={mediaUrl(project.last_render!, s.reelVersion)} controls playsInline />;

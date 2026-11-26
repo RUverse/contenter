@@ -4,7 +4,9 @@ import {
 } from "./api";
 import { ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft } from "./nodeform";
 import { Signature } from "./Sig";
-import { FORMATS, TEXT_FIELD, capabilityOptions, outputKind, sceneTitle, soundLabel, useStudio } from "./studio";
+import {
+  FORMATS, TEXT_FIELD, capabilityOptions, consumersOf, nodeName, outputKind, replaceTargets, sceneTitle, soundLabel, useStudio,
+} from "./studio";
 import { removeSelected, splitAtPlayhead } from "./Timeline";
 
 export function Inspector() {
@@ -206,6 +208,8 @@ function NodeInspector({ node }: { node: ProjectNode }) {
         </div>
       )}
 
+      <UsedBy node={node} />
+
       <div className="fields">
         {"model" in props && (
           <label className="field wide">
@@ -255,6 +259,7 @@ function NodeInspector({ node }: { node: ProjectNode }) {
                 onChange={(v) => void s.act(() => api.updateNode(projectName, node.id, { inputs: { [name]: v } })).then(s.refresh)} />
             );
           })}
+          <ReplaceOffers node={node} />
         </div>
       )}
 
@@ -264,6 +269,83 @@ function NodeInspector({ node }: { node: ProjectNode }) {
         }}>Delete node</button>
       </div>
     </div>
+  );
+}
+
+/** Puts node `to` wherever node `from` is used, in every clip, and says what happened. */
+function useReplaceEverywhere() {
+  const s = useStudio();
+  return async (from: string, to: string) => {
+    const r = await s.act(() => api.replaceEverywhere(s.project.name, from, to));
+    if (!r) return;
+    const n = r.rewired.length + r.shown.length;
+    s.notify(`Replaced in ${n} ${n === 1 ? "place" : "places"}. What is made from it is out of date now: generate it again to see the change. Undo with ⌘Z.`);
+    s.refresh();
+  };
+}
+
+/** Which nodes, on which clips, take this node: the reach of a change to it. */
+function UsedBy({ node }: { node: ProjectNode }) {
+  const s = useStudio();
+  const replace = useReplaceEverywhere();
+  const takers = consumersOf(s.project, node.id);
+  const shownBy = [...s.project.timeline.clips, ...(s.project.timeline.overlays ?? [])].filter((c) => c.node === node.id);
+  if (!takers.length) return null;
+  const where = (n: ProjectNode) => (n.scene ? sceneTitle(s.project, n.scene) : "shared");
+  const canvases = new Set(takers.map((t) => t.node.scene ?? ""));
+  // nodes that could stand in for this one: the same kind, and something would actually be rewired
+  const stand = s.project.nodes.filter((n) => n.id !== node.id && n.kind === node.kind && replaceTargets(s.project, node.id, n.id).length > 0);
+  return (
+    <div className="used-by">
+      <h3 className="side-heading">Used by</h3>
+      <ul>
+        {takers.map(({ node: t, input }) => (
+          <li key={`${t.id}.${input}`}>
+            <button type="button" className="link-btn" onClick={() => s.select({ kind: "node", id: t.id })}>{nodeName(t)}</button>
+            <span className="muted"> on {where(t)}</span>
+          </li>
+        ))}
+      </ul>
+      {(canvases.size > 1 || shownBy.length > 0) && (
+        <p className="hint">
+          A change here reaches all of them: they go out of date together and can be updated in one go from the top bar.
+          To change it for one clip only, add a node after it on that clip's canvas instead.
+        </p>
+      )}
+      {stand.length > 0 && (
+        <SelectField wide label="Replace it everywhere with" value={null} none="Choose a node" options={stand.map((n) => n.id)}
+          labels={Object.fromEntries(stand.map((n) => [n.id, `${nodeName(n)} (${n.id}, ${where(n)})`]))}
+          onChange={(v) => v && void replace(node.id, v)} />
+      )}
+    </div>
+  );
+}
+
+/** For a node made from something that other nodes also use: put this node in its place for them too. */
+function ReplaceOffers({ node }: { node: ProjectNode }) {
+  const s = useStudio();
+  const replace = useReplaceEverywhere();
+  const offers = [...new Set(Object.values(node.inputs))].flatMap((src) => {
+    const from = s.project.nodes.find((n) => n.id === src);
+    if (!from || !node.kind || from.kind !== node.kind) return [];
+    const others = replaceTargets(s.project, src, node.id);
+    return others.length ? [{ from, others }] : [];
+  });
+  if (!offers.length) return null;
+  return (
+    <>
+      {offers.map(({ from, others }) => (
+        <p key={from.id} className="hint field wide replace-offer">
+          {from.type === "media.load" ? nodeName(from) : `${from.title} “${from.id}”`} also feeds{" "}
+          {others.length === 1 ? "another node" : `${others.length} other nodes`}, on{" "}
+          {[...new Set(others.map((o) => (o.scene ? sceneTitle(s.project, o.scene) : "shared nodes")))].join(", ")}.{" "}
+          <button type="button" className="link-btn" onClick={() => void replace(from.id, node.id)}
+            title={`Every node that takes ${nodeName(from)} takes this node instead. One step to undo.`}>
+            Use this node there instead
+          </button>
+        </p>
+      ))}
+    </>
   );
 }
 

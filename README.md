@@ -41,6 +41,8 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 - Click a node in the library on the left and it is added to the open canvas, already connected when that makes sense. Or drag it in and connect the dots yourself: only matching kinds snap together (blue image, pink video, green sound).
 - Wiring is forgiving. Let go of a wire anywhere on a node and it goes into the first free input that fits. To change a connection, pull it out of its input and drop it on another input or node; drop it on empty canvas to remove it. Clicking a wire shows a button that removes it.
 - Shared nodes stay on every clip's canvas whether or not anything is connected to them, and you can drag them wherever you like; each canvas remembers its own arrangement.
+- A node that several clips use says so on its card (*used in 3 clips*), and its settings list every node that takes it. To change a reference for every clip, change that node itself: everything made from it goes out of date together and is updated in one go from the top bar. To change it for one clip, add a node after it on that clip's canvas; if you then want that new version everywhere, its settings offer *Use this node there instead*.
+- A clip that is out of date keeps playing its earlier version on the timeline and in the preview, marked *Out of date*, until it is generated again. Export always uses current results.
 - **Generate** shows what the node costs; the first click works out the full price including any earlier step that isn't made yet, the second click spends. **Improve prompt** rewrites a rough idea into a fuller prompt for well under a cent. **Try again** makes a new version with the same settings.
 - A result you paid for is never dropped from view. Change a node's settings or connections afterwards and its last result stays on the card, marked *Out of date*, with **Generate again** and a link to go back to the settings that made it (free). A node's settings are locked while it is generating.
 - A model menu lists the cheapest models first and greys out the ones that can't do what the node is wired for (for example, a model that can't start from an image).
@@ -179,4 +181,4 @@ docs/ROADMAP.md   what is planned
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE) © [Strai](https://strai.cc).

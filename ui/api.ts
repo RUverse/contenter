@@ -89,6 +89,8 @@ export interface LayoutClip {
   overlap: number;
   kind: Kind | null;
   ready: boolean;
+  /** Not ready, but it has a result from before its settings changed, which is still shown. */
+  stale?: boolean;
   /** Videos: length of the source (planned length before it is generated). */
   full?: number;
 }
@@ -247,7 +249,7 @@ export interface Settings {
   daily_budget_usd: number;
   budget: Budget;
 }
-export interface Draft { file: string | null; duration: number; pending: string[] }
+export interface Draft { file: string | null; duration: number; pending: string[]; /** Clips playing an earlier, out-of-date result. */ stale: string[] }
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const isForm = body instanceof FormData;
@@ -289,6 +291,9 @@ export const api = {
     call<unknown>("PATCH", `${P(project)}/nodes/${encodeURIComponent(id)}`, patch),
   removeNode: (project: string, id: string) => call<unknown>("DELETE", `${P(project)}/nodes/${encodeURIComponent(id)}`),
   /** Put a node's settings and connections back to the ones that made its last result. */
+  /** Make everything that takes node `from` take node `to` instead, in every clip. */
+  replaceEverywhere: (project: string, from: string, to: string) =>
+    call<{ rewired: { node: string; input: string }[]; shown: string[] }>("POST", `${P(project)}/nodes/${encodeURIComponent(from)}/replace`, { to }),
   restoreNode: (project: string, id: string) => call<unknown>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/restore`),
   improvePrompt: (project: string, id: string, text: string) =>
     call<{ text: string; cost_usd: number }>("POST", `${P(project)}/nodes/${encodeURIComponent(id)}/improve`, { text }),

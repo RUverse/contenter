@@ -168,6 +168,9 @@ const server = Bun.serve({
       }),
       DELETE: api((req) => studio.removeNode(req.params.name, req.params.id, { cascade: true })),
     },
+    "/api/projects/:name/nodes/:id/replace": {
+      POST: api(async (req) => studio.replaceEverywhere(req.params.name, req.params.id, ((await req.json()) as { to: string }).to)),
+    },
     "/api/projects/:name/nodes/:id/restore": { POST: api((req) => studio.restorePrevious(req.params.name, req.params.id)) },
     "/api/projects/:name/nodes/:id/improve": {
       POST: api(async (req) => studio.improvePrompt(req.params.name, req.params.id, ((await req.json()) as { text: string }).text)),

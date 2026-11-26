@@ -521,6 +521,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
 .advanced[open] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .advanced[open] summary { grid-column: 1 / -1; }
 .preset-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.used-by { display: flex; flex-direction: column; gap: 6px; }
+.used-by ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.used-by .link-btn, .replace-offer .link-btn { color: var(--text); font-size: inherit; }
+.hint.replace-offer { display: block; }
 .button-row, .danger-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .danger-row { padding-top: 8px; border-top: 1px solid var(--line-soft); }
 
@@ -565,6 +569,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
 }
 .clip-note.right { left: auto; right: 12px; padding: 1px 6px; border-radius: 5px; background: rgba(16, 16, 18, 0.8); color: var(--text); }
 .clip:has(.clip-wave) .clip-label { bottom: 22px; }
+.clip.stale::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(135deg, rgba(16, 16, 18, 0.62) 0 8px, rgba(16, 16, 18, 0.28) 8px 16px);
+}
+.clip-note.stale { color: var(--cue-ink); background: var(--cue); padding: 1px 6px; border-radius: 5px; font-weight: 600; }
 .clip.pending { background-image: repeating-linear-gradient(135deg, var(--raised) 0 7px, var(--panel) 7px 14px); }
 .clip.empty { background: none; border-style: dashed; border-color: var(--muted); }
 .clip.is-open { box-shadow: inset 0 3px 0 var(--cue); }

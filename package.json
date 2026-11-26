@@ -2,6 +2,7 @@
   "name": "contenter",
   "description": "A timeline and node-canvas studio for making AI videos, reels and ads from pay-per-use models.",
   "license": "MIT",
+  "author": "Strai (https://strai.cc)",
   "private": true,
   "type": "module",
   "scripts": {
