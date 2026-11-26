@@ -69,7 +69,9 @@ export interface TextItem {
 }
 export interface Sound { id: string; node: string; start: number; in?: number; out?: number; volume?: number }
 export interface Music { path?: string; node?: string; duck?: boolean; offset?: number; volume?: number; fadeIn?: number; fadeOut?: number }
-export interface Timeline { clips: Clip[]; overlays?: Overlay[]; texts: TextItem[]; audio?: Sound[]; music?: Music | null; clipVolume?: number }
+/** The look of the whole video: Adjust colors and Film & VHS settings, applied to the picture under the texts. */
+export interface Look { adjust?: Record<string, unknown>; film?: Record<string, unknown> }
+export interface Timeline { clips: Clip[]; overlays?: Overlay[]; texts: TextItem[]; audio?: Sound[]; music?: Music | null; clipVolume?: number; look?: Look }
 /** What can be sent when saving: new clips and sounds may leave their id out. */
 export interface TimelinePatch {
   clips?: (Omit<Clip, "id"> & { id?: string })[];
@@ -78,6 +80,7 @@ export interface TimelinePatch {
   audio?: (Omit<Sound, "id"> & { id?: string })[];
   music?: Music | null;
   clipVolume?: number;
+  look?: Look | null;
 }
 
 export interface LayoutClip {

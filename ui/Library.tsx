@@ -18,6 +18,7 @@ const ITEMS: { group: Group; title: string; type: string; hint: string; price?: 
   { group: "tools", title: "Crop & resize", type: "media.fit", gives: "image", wire: true, hint: "Make it vertical, square or wide." },
   { group: "tools", title: "Adjust colors", type: "media.adjust", gives: "image", wire: true, hint: "Brightness, warmth, tint and color looks (LUTs)." },
   { group: "tools", title: "Film & VHS look", type: "media.film", gives: "image", wire: true, hint: "Film grain, glow, flicker, or an old VHS tape." },
+  { group: "tools", title: "Match colors", type: "media.match", gives: "image", wire: true, hint: "Make the colors look like a reference: a frame of the film you are copying." },
   { group: "tools", title: "Add text", type: "media.text", gives: "image", wire: true, hint: "A headline burned into the picture." },
   { group: "tools", title: "Grab frame", type: "video.frame", gives: "image", wire: true, hint: "A still from a video, to start the next clip where this one ends." },
 ];

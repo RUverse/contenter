@@ -735,3 +735,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
   .project-title { max-width: 30vw; }
   .stepper li + li::before { width: 14px; margin: 0 6px; }
 }
+
+/* ---- whole-video look */
+.k-look { --k: var(--k-image); }
+.look-btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.look-on { width: 7px; height: 7px; border-radius: 50%; background: var(--k-image); }
+.hint.look-note { grid-column: 1 / -1; display: block; }
+.look-inspector .side-heading { margin: 4px 0 -4px; }
+.look-btn.active:hover:not(:disabled) { background: var(--text); }

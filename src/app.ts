@@ -15,6 +15,7 @@ import { instantiate, listWorkflows, loadWorkflow, saveWorkflow } from "./core/w
 import {
   ShotSchema, StoryboardSchema, planKey, viewStoryboard, type NodeFacts, type Review, type Storyboard, type StoryboardView,
 } from "./core/storyboard.ts";
+import { checkLook } from "./core/grade.ts";
 import { checkLut, isLutPath } from "./core/looks.ts";
 import { fontExists } from "./core/text.ts";
 import type { DataKind, GraphNode, Media, MediaKind } from "./core/types.ts";
@@ -1086,6 +1087,7 @@ export class Studio {
         if (!p.graph.nodes[next.music.node]) throw new Error(`music: node "${next.music.node}" not found`);
         if (!hasSound(next.music.node)) throw new Error(`music: "${next.music.node}" gives no audio`);
       }
+      await checkLook(this.root, next.look);
       p.timeline = next;
       return next;
     });
