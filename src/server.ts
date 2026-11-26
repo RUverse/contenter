@@ -8,6 +8,8 @@ import { mkdir } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import index from "../ui/index.html";
 import { Studio } from "./app.ts";
+import type { LibraryKind } from "./core/library.ts";
+import type { LibraryPatch, LibrarySave } from "./library.ts";
 import { ROOT, setupEnv } from "./core/env.ts";
 import { filmstrip, thumbnail } from "./core/preview.ts";
 import { providerStatus } from "./providers/index.ts";
@@ -58,6 +60,12 @@ setInterval(() => {
   } catch {}
 }, 1000);
 studio.onRunUpdate((run) => broadcast("run", run));
+// a library entry changed (here, in the agent's process or by hand): nodes that use it may be out of date now
+await mkdir(join(ROOT, "library"), { recursive: true });
+watch(join(ROOT, "library"), { recursive: true }, () => {
+  studio.library.store.invalidate();
+  debounced("library", 150, () => broadcast("library", {}));
+});
 
 // ------------------------------------------------------------ helpers
 
@@ -73,7 +81,7 @@ function api<R extends Request>(fn: (req: R) => unknown | Promise<unknown>) {
   };
 }
 
-const ALLOWED = ["assets", "output", ".cache"].map((d) => join(ROOT, d) + sep);
+const ALLOWED = ["assets", "output", ".cache", "library"].map((d) => join(ROOT, d) + sep);
 function safePath(p: string | null): string | null {
   if (!p) return null;
   const abs = resolve(ROOT, p);
@@ -227,6 +235,30 @@ const server = Bun.serve({
         const files = form.getAll("file").filter((f): f is File => f instanceof File);
         if (!files.length) throw new Error("no file uploaded");
         return Promise.all(files.map(async (f) => studio.saveAsset(f.name, await f.arrayBuffer())));
+      }),
+    },
+    "/api/library": {
+      GET: api((req) => {
+        const q = new URL(req.url).searchParams;
+        return studio.library.list({ kind: (q.get("kind") || undefined) as LibraryKind | undefined, search: q.get("q") ?? undefined });
+      }),
+      POST: api(async (req) => studio.library.save((await req.json()) as LibrarySave)),
+    },
+    "/api/library/expand": {
+      POST: api(async (req) => ({ text: await studio.library.expandText(String(((await req.json()) as { text?: string }).text ?? "")) })),
+    },
+    "/api/library/:kind/:id": {
+      GET: api((req) => studio.library.get(req.params.kind as LibraryKind, req.params.id)),
+      PATCH: api(async (req) => studio.library.update(req.params.kind as LibraryKind, req.params.id, (await req.json()) as LibraryPatch)),
+      DELETE: api((req) => studio.library.remove(req.params.kind as LibraryKind, req.params.id)),
+    },
+    "/api/projects/:name/character": {
+      POST: api(async (req) => studio.library.useCharacter(req.params.name, ((await req.json()) as { id: string }).id)),
+    },
+    "/api/projects/:name/look": {
+      POST: api(async (req) => {
+        const b = (await req.json()) as { clip: string; id: string };
+        return studio.library.applyLook(req.params.name, b.clip, b.id);
       }),
     },
     "/api/luts": {

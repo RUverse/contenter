@@ -25,6 +25,8 @@ import {
 } from "./providers/openrouter.ts";
 import { getSecret, setSecret } from "./core/secrets.ts";
 import { KLING_MODELS } from "./providers/kling.ts";
+import { libraryTokens } from "./core/library.ts";
+import { StudioLibrary } from "./library.ts";
 
 const ConfigSchema = z.object({
   dailyBudgetUsd: z.number().min(0).default(5),
@@ -147,11 +149,14 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R
 /** Everything the CLI, the MCP server and (later) the UI can do. One place for rules and budgets. */
 export class Studio {
   readonly engine: Engine;
+  /** Reusable styles, prompt snippets and characters (library/); their {{tokens}} are filled in by the engine. */
+  readonly library: StudioLibrary;
   private runs = new Map<string, RunState>();
   private runListeners = new Set<(run: ReturnType<Studio["summarizeRun"]>) => void>();
 
   constructor(readonly root: string) {
-    this.engine = new Engine(root, registry);
+    this.library = new StudioLibrary(this);
+    this.engine = new Engine(root, registry, (params) => this.library.store.expand(params));
   }
 
   /** Live run progress (for the UI's event stream). Returns an unsubscribe function. */
@@ -704,12 +709,14 @@ export class Studio {
     const n = p.graph.nodes[id]!;
     if (!last) return {};
     const why = canonical(last.params) !== canonical(n.params ?? {}) ? "settings"
-      : canonical(last.inputs) !== canonical(n.inputs ?? {}) ? "inputs" : "upstream";
+      : canonical(last.inputs) !== canonical(n.inputs ?? {}) ? "inputs"
+      // a library entry it uses ({{style:…}}) was changed
+      : last.expanded && canonical(last.expanded) !== canonical(await this.engine.paramsOf(n).catch(() => null)) ? "library" : "upstream";
     return {
       previous: {
         output: info(last.media, relative(this.root, last.media.path)), why,
         // going back only brings the result back when it was this node that changed, not something before it
-        restorable: why !== "upstream" && Object.values(last.inputs).every((src) => !!p.graph.nodes[src]),
+        restorable: why !== "upstream" && why !== "library" && Object.values(last.inputs).every((src) => !!p.graph.nodes[src]),
       },
     };
   }
@@ -769,7 +776,9 @@ export class Studio {
       const key = await keyOf(id);
       const n = p.graph.nodes[id]!;
       if ((await this.engine.readLast(p.name, id))?.key !== key) {
-        await this.engine.writeLast(p.name, id, { key, params: n.params ?? {}, inputs: n.inputs ?? {}, media });
+        const params = await this.engine.paramsOf(n);
+        const expanded = canonical(params) !== canonical(n.params ?? {}) ? { expanded: params } : {};
+        await this.engine.writeLast(p.name, id, { key, params: n.params ?? {}, inputs: n.inputs ?? {}, media, ...expanded });
       }
     } catch {}
   }
@@ -803,17 +812,19 @@ export class Studio {
       const status = n.type === "media.load" ? (s.media ? "source" : "empty")
         : def?.cache === false ? "source" : s.cached ? "ready" : s.running ? "running" : "not run";
       const err = this.nodeErrors.get(`${name}/${s.id}`);
+      // library tokens filled in; an unknown one is this node's error until it is fixed
+      const filled = await this.engine.paramsOf(n).then((params) => ({ params }), (e: Error) => ({ params: n.params ?? {}, error: e.message }));
       return {
         id: s.id, type: n.type, title: def?.titleFor?.(n.inputs ?? {}) ?? def?.title ?? n.type,
         params: n.params ?? {}, inputs: n.inputs ?? {}, status,
         ...(n.scene ? { scene: n.scene } : {}),
         kind: shape(s.id).kind, ...signature(s.id),
         ...(s.media ? { output: info(s.media, relative(this.root, s.media.path)) } : {}),
-        ...(err && status !== "ready" && err.sig === Studio.sig(n) ? { error: err.message } : {}),
+        ...(err && status !== "ready" && err.sig === Studio.sig(n) ? { error: err.message } : "error" in filled ? { error: filled.error } : {}),
         ...(await this.previousResult(p, s.id, status)),
         // what generating this one node costs (not counting what feeds it); null = can't tell yet
         ...(def?.paid && status === "not run"
-          ? { cost: await Promise.resolve(def.estimateCost?.(n.params ?? {}) ?? null).catch(() => null) }
+          ? { cost: await Promise.resolve(def.estimateCost?.(filled.params) ?? null).catch(() => null) }
           : {}),
       };
     }));
@@ -1426,6 +1437,8 @@ export class Studio {
     const b = await this.budget();
     if (b.remaining_usd !== null && b.remaining_usd <= 0) throw new Error("Today's spending limit is used up. Raise it or switch it off in Settings.");
     const wired = Object.keys(node.inputs ?? {});
+    // library tokens ({{style:…}}) are filled in when the node runs: they must come back as written
+    const tokens = [...new Set(libraryTokens(text).map((t) => t.token))];
     const { text: out, cost } = await chat({
       model: promptModel,
       max_tokens: 400,
@@ -1434,7 +1447,8 @@ export class Studio {
           role: "system",
           content: `You write prompts for ${guide} Rewrite the user's idea as one prompt of 40 to 90 words. Keep every concrete ` +
             "detail they gave and their intent; add only what a model needs to make it look good. Plain descriptive sentences, " +
-            "no lists, no quality tags like \"8k, masterpiece\", no preamble. Reply with the prompt only.",
+            "no lists, no quality tags like \"8k, masterpiece\", no preamble. Reply with the prompt only." +
+            (tokens.length ? ` Words in double curly braces, like ${tokens[0]}, stand for a saved description that is filled in later: copy each one exactly as written, once, where it fits.` : ""),
         },
         {
           role: "user",
@@ -1443,7 +1457,9 @@ export class Studio {
       ],
     });
     if (cost > 0) await recordSpend(this.root, { project, node: nodeId, type: "prompt.improve", model: promptModel, cost });
-    return { text: out.replace(/^["“]|["”]$/g, ""), cost_usd: cost };
+    const polished = out.replace(/^["“]|["”]$/g, "");
+    const missing = tokens.filter((t) => !polished.includes(t));
+    return { text: missing.length ? `${polished} ${missing.join(" ")}` : polished, cost_usd: cost };
   }
 
   // ------------------------------------------------------------ editor preview

@@ -1,0 +1,14 @@
+{
+  "kind": "style",
+  "title": "80s dark fantasy film",
+  "text": "frame from a 1980s dark fantasy film, shot on 35mm Kodak film, practical effects and animatronic puppetry, soft diffusion filter, gentle halation, visible film grain, overcast flat light, muted desaturated greens and greys, uncanny fairy-tale horror",
+  "notes": "Seedance refuses start images with realistic faces unless Seedream 5.5 made them from text alone",
+  "models": {
+    "image": "black-forest-labs/flux-3-image",
+    "video": "bytedance/seedance-2.0"
+  },
+  "look": {
+    "adjust": { "saturation": 0.85, "contrast": 0.88, "warmth": 0.05, "lut": "luts/80s-fantasy-film.cube" },
+    "film": { "preset": "16mm", "weave": 0.2, "flicker": 0.15 }
+  }
+}

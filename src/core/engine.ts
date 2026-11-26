@@ -2,7 +2,7 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { z } from "zod";
 import { recordSpend } from "./ledger.ts";
-import type { Graph, Media, NodeContext, NodeDef } from "./types.ts";
+import type { Graph, GraphNode, Media, NodeContext, NodeDef } from "./types.ts";
 
 /** Stable JSON: object keys sorted, so param order never changes a cache key. */
 export function canonical(v: unknown): string {
@@ -42,6 +42,8 @@ export interface LastResult {
   params: Record<string, unknown>;
   inputs: Record<string, string>;
   media: Media;
+  /** The params as they ran, with library text filled in ({{style:…}} and the like); only when that differs from params. */
+  expanded?: Record<string, unknown>;
 }
 
 export interface RunOptions {
@@ -66,8 +68,28 @@ const inflight = new Map<string, Promise<Media>>();
 export class Engine {
   readonly cacheDir: string;
 
-  constructor(readonly root: string, readonly registry: Record<string, NodeDef>) {
+  /** expand: fills in what params refer to (library tokens) before keys are computed and nodes run. */
+  constructor(
+    readonly root: string, readonly registry: Record<string, NodeDef>,
+    private readonly expand?: (params: Record<string, unknown>) => Promise<Record<string, unknown>>,
+  ) {
     this.cacheDir = join(root, ".cache", "nodes");
+  }
+
+  /** A node's params as it runs: with library tokens replaced by their text. Throws on an unknown token. */
+  async paramsOf(node: GraphNode): Promise<Record<string, unknown>> {
+    const raw = node.params ?? {};
+    return this.expand ? this.expand(raw) : raw;
+  }
+
+  /** paramsOf, once per node of one graph snapshot, so a run's cache key and what it runs with always agree. */
+  private paramsMemo(graph: Graph): (id: string) => Promise<Record<string, unknown>> {
+    const memo = new Map<string, Promise<Record<string, unknown>>>();
+    return (id) => {
+      let p = memo.get(id);
+      if (!p) memo.set(id, (p = this.paramsOf(graph.nodes[id]!)));
+      return p;
+    };
   }
 
   def(type: string): NodeDef {
@@ -107,7 +129,7 @@ export class Engine {
   }
 
   /** Cache-key resolver for one graph snapshot (computed without running anything). */
-  keys(graph: Graph): (id: string) => Promise<string> {
+  keys(graph: Graph, paramsOf = this.paramsMemo(graph)): (id: string) => Promise<string> {
     const memo = new Map<string, Promise<string>>();
     const keyOf = (id: string): Promise<string> => {
       let p = memo.get(id);
@@ -117,8 +139,9 @@ export class Engine {
           const def = this.def(node.type);
           const inputKeys: Record<string, string> = {};
           for (const [name, src] of Object.entries(node.inputs ?? {})) inputKeys[name] = await keyOf(src);
-          const identity = def.identity ? await def.identity(node.params ?? {}) : "";
-          return sha(canonical({ t: node.type, v: def.version, p: node.params ?? {}, i: inputKeys, id: identity }));
+          const params = await paramsOf(id);
+          const identity = def.identity ? await def.identity(params) : "";
+          return sha(canonical({ t: node.type, v: def.version, p: params, i: inputKeys, id: identity }));
         })();
         memo.set(id, p);
       }
@@ -181,7 +204,8 @@ export class Engine {
   /** What would run, and what it would cost. Validates everything; spends nothing. */
   async plan(graph: Graph, targets: string[]): Promise<Plan> {
     const needed = this.check(graph, targets);
-    const keyOf = this.keys(graph);
+    const paramsOf = this.paramsMemo(graph);
+    const keyOf = this.keys(graph, paramsOf);
     const plan: Plan = { needed, toRun: [], cached: [], estimate: 0, unknownCost: [] };
     await Promise.all(needed.map(async (id) => {
       const node = graph.nodes[id]!;
@@ -191,9 +215,10 @@ export class Engine {
         return;
       }
       plan.toRun.push(id);
-      await def.validate?.(node.params ?? {}, node.inputs ?? {}, true);
+      const params = await paramsOf(id);
+      await def.validate?.(params, node.inputs ?? {}, true);
       if (def.paid) {
-        const c = def.estimateCost ? await def.estimateCost(node.params ?? {}) : null;
+        const c = def.estimateCost ? await def.estimateCost(params) : null;
         if (c == null) plan.unknownCost.push(id);
         else plan.estimate += c;
       }
@@ -208,7 +233,8 @@ export class Engine {
     const log = opts.log ?? console.log;
     await mkdir(this.cacheDir, { recursive: true });
     this.check(graph, targets);
-    const keyOf = this.keys(graph);
+    const paramsOf = this.paramsMemo(graph);
+    const keyOf = this.keys(graph, paramsOf);
     let spent = 0;
     const results = new Map<string, Promise<Media>>();
 
@@ -219,6 +245,7 @@ export class Engine {
         const node = graph.nodes[id]!;
         const def = this.def(node.type);
         const key = await keyOf(id);
+        const params = await paramsOf(id);
         const entries = await Promise.all(
           Object.entries(node.inputs ?? {}).map(async ([name, src]) => [name, await evaluate(src)] as const),
         );
@@ -229,7 +256,7 @@ export class Engine {
           }
         }
         const inputs = Object.fromEntries(entries);
-        if (def.cache === false) return def.run(node.params ?? {}, inputs, this.ctx(id, key, node, opts, log, [], (c) => (spent += c)));
+        if (def.cache === false) return def.run(params, inputs, this.ctx(id, key, node, opts, log, [], (c) => (spent += c)));
 
         const hit = await this.readCached(key);
         if (hit) return hit;
@@ -242,7 +269,7 @@ export class Engine {
           const ctx = this.ctx(id, key, node, opts, log, tmpFiles, (c) => { spent += c; nodeCost += c; });
           const started = performance.now();
           try {
-            const media = await def.run(node.params ?? {}, inputs, ctx);
+            const media = await def.run(params, inputs, ctx);
             const finalPath = join(this.cacheDir, `${key}${extname(media.path)}`);
             await rename(media.path, finalPath);
             const seconds = Number(((performance.now() - started) / 1000).toFixed(1));
@@ -251,7 +278,8 @@ export class Engine {
             const metaTmp = `${this.metaPath(key)}.${process.pid}.tmp`;
             await Bun.write(metaTmp, JSON.stringify(stored));
             await rename(metaTmp, this.metaPath(key));
-            await this.writeLast(opts.project, id, { key, params: node.params ?? {}, inputs: node.inputs ?? {}, media: stored }).catch(() => {});
+            const expanded = canonical(params) !== canonical(node.params ?? {}) ? { expanded: params } : {};
+            await this.writeLast(opts.project, id, { key, params: node.params ?? {}, inputs: node.inputs ?? {}, media: stored, ...expanded }).catch(() => {});
             log(`[${id}] done in ${((performance.now() - started) / 1000).toFixed(1)}s`);
             return stored;
           } finally {
