@@ -14,6 +14,7 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 - Improve prompt, model menus sorted by price that hide models a node can't use
 - Settings: providers and their keys, how to connect an agent, the daily limit
 - A second provider next to OpenRouter: Kling's own API for the Kling video models
+- Blockout to video: a Blender scene rendered locally (a script an agent can write) turned into the finished shot with the same camera and motion (MiniMax H3 Max 3D to Video, LTX 2.3 Render to Real, Kling 4.0 Edit on fal.ai)
 - fal.ai as a third provider, for Recast: swap the people in an existing video for a character or anyone in a photo (MiniMax H3 Max Recast, the model behind ElevenLabs' and similar to Higgsfield's Recast)
 - Looks: LUTs with warmth and tint, a Film & VHS node, one look for the whole video, and Match colors, which makes a LUT from a reference frame
 - Library of styles, prompt snippets and characters, used through tokens in any prompt
@@ -68,7 +69,7 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 
 **More ways to generate**
 - More direct providers (more of fal.ai's models, Replicate, a local ComfyUI or Ollama) behind the same nodes, so a node can use whichever is cheapest; and the rest of Kling's API (Kling 4.0, 2.6 with sound, lip sync, avatar)
-- Lip sync node (video + audio → video), upscale and frame interpolation nodes, background removal, video → video restyle
+- Lip sync node (video + audio → video), upscale and frame interpolation nodes, background removal, video → video restyle (blockouts done: Blockout → Video)
 - A text node (script writer, describe an image) so prompts can flow between nodes
 - A sound-effects node, once a sound-effects model is on OpenRouter (today effects come from the video models' own sound)
 - Start-and-end-frame chains made in one step ("continue this clip")

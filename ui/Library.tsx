@@ -14,6 +14,8 @@ const ITEMS: { group: Group; title: string; type: string; hint: string; price?: 
   { group: "video", title: "Image → Video", type: "video.generate", gives: "video", wire: true, hint: "Bring a still picture to life.", price: "from 3¢ a second" },
   { group: "video", title: "Text → Video", type: "video.generate", gives: "video", wire: false, hint: "A clip straight from your description.", price: "from 3¢ a second" },
   { group: "video", title: "Recast", type: "video.recast", gives: "video", wire: true, hint: "Swap the people in a video for the people in your photos, keeping the moves, camera and sound.", price: "about 30¢ a second" },
+  { group: "video", title: "Blockout → Video", type: "video.blockout", gives: "video", wire: true, hint: "Turn a rough 3D blockout (grey boxes and a mannequin) into a finished shot with the same camera and moves.", price: "from 5¢ a second" },
+  { group: "video", title: "3D scene (Blender)", type: "media.blender", gives: "video", wire: false, hint: "A Blender scene rendered on this computer: a grey-box blockout with a camera move.", price: "free" },
   { group: "video", title: "Talking photo", type: "video.avatar", gives: "video", wire: true, hint: "A photo of a person says exactly your script.", price: "about 5¢ a second" },
   { group: "sound", title: "Voiceover", type: "audio.speech", gives: "audio", wire: false, hint: "A voice reads your text.", price: "under 1¢ a sentence" },
   { group: "sound", title: "Music", type: "audio.music", gives: "audio", wire: false, hint: "A background track from a description.", price: "about 4¢" },

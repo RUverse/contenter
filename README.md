@@ -75,6 +75,8 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 | Your media | `media.load` | → image, video or audio | a file from `assets/`, or an empty slot to fill |
 | Text → Image, Image → Image | `image.generate` 💲 | text + images → image | up to 8 reference images keep a person or product the same (a character's sheet, a product, a place), or are edited |
 | Text → Video, Image → Video | `video.generate` 💲 | text + image → video (+ sound) | start and end images; the card says *with sound* or *silent*, and the model menu says which models can make sound |
+| 3D scene (Blender) | `media.blender` | → video or image | renders a Blender scene on this computer, free: a Python script that builds it (grey boxes, a mannequin, a camera move) and/or a .blend file. Editing the script makes it out of date. Needs Blender installed |
+| Blockout → Video | `video.blockout` 💲 | video + image + text → video | turns a rough 3D blockout into a finished shot with the same camera, staging and motion; the prompt, a finished first frame and reference pictures set the look. Engines on fal.ai: MiniMax H3 Max 3D to Video, LTX 2.3 Render to Real, Kling 4.0 (Flash) Edit |
 | Talking photo | `video.avatar` 💲 | image + text → video + audio | a photo says exactly your script, lip-synced |
 | Recast | `video.recast` 💲 | video + image + text → video + audio | swaps the people in a video (5-30 s) for the people in your photos, one photo per person, keeping the moves, camera, cuts and sound; the prompt says who becomes whom. Needs the fal.ai key |
 | Voiceover | `audio.speech` 💲 | text → audio | a voice you pick reads your text |
@@ -96,6 +98,17 @@ A workflow is a JSON file in `workflows/`: a project's nodes, timeline and layou
 - **Character sheet** (`character-sheet`, about $0.20): a face close-up and a full-body front picture in; the three-quarter, side and back views out, in the same backdrop and light. Usually started from a library character with *Make a character sheet*.
 - **Umbrella man in New York** (`umbrella-man`, about $0.60): four painterly shots with crossfades and a closing line. One character sheet is connected to every shot, so he looks the same throughout.
 
+### Blocking a shot out in 3D
+
+A prompt can't say exactly where people stand or how the camera moves; a rough 3D scene can. Build the shot from simple shapes in Blender (flat distinct colors for buildings and signs, a plain grey mannequin per person with a nose so its front reads, the camera and its move keyframed, the clip's size and 24 fps), or let your agent write the scene as a Blender Python script. *3D scene (Blender)* renders it here for free, and *Blockout → Video* turns it into the finished shot with the same camera, staging and motion. The look comes from the prompt (say what each stand-in is, and which way it faces and moves), reference pictures, and for the strongest hold a finished first frame: *Grab frame* (first) of the render → *Image → Image* with that frame and the character → *Finished first frame*.
+
+| engine | 5 s at 720p | good at |
+|---|---|---|
+| MiniMax H3 Max 3D to Video (default) | about $0.40, ~1 min | made for previs; takes up to 10 reference pictures; can't open on a frame, so say which way figures face |
+| LTX 2.3 Render to Real | about $0.27, ~6 min | cheapest; opens on the finished first frame; 720p up to 6 s, 480p up to 15 s |
+| Kling 4.0 Flash Edit | about $0.63, ~1.5 min | holds the first frame's character and look closely; 720p, 3-20 s |
+| Kling 4.0 Edit | about $0.94 (720p) | the same at 1080p, opens on the first frame, 3-30 s |
+
 *Save as a workflow* in a project's ⋯ menu writes your own, and asks which of the project's words (a product name, a scene description) become fill-in fields.
 
 ## Providers
@@ -104,7 +117,7 @@ A workflow is a JSON file in `workflows/`: a project's nodes, timeline and layou
 |---|---|---|
 | **OpenRouter** (needed) | every node: images, video, voices, music, the prompt helper | pay as you go from credit you top up |
 | **Kling, direct** (optional) | Kling 4.0 Flash (up to 20 s, always with sound, up to 9 reference images, write `@image_1` in the prompt to point at one) and Kling 2.5 Turbo (animates a start image) | prepaid packs of units that expire: trial packs from $9 for 30 days, standard packs from $500 for 180 days |
-| **fal.ai** (optional) | the *Recast* node: MiniMax H3 Max Recast, the model behind ElevenLabs' Recast. A video (5-30 s, no shot over 15 s) and one photo per new person give back the same video with those people in it, keeping the moves, camera, cuts and sound | pay as you go from credit you top up: $0.17 a second at 1080p ($0.085 at 768p), plus about $0.15 per second of source video |
+| **fal.ai** (optional) | the *Blockout → Video* node (below) and the *Recast* node: MiniMax H3 Max Recast, the model behind ElevenLabs' Recast. A video (5-30 s, no shot over 15 s) and one photo per new person give back the same video with those people in it, keeping the moves, camera, cuts and sound | pay as you go from credit you top up: $0.17 a second at 1080p ($0.085 at 768p), plus about $0.15 per second of source video |
 
 Going direct is about which models you can reach, not about price. In November 2026 a second of 720p video cost $0.03 with the cheapest models on OpenRouter (Veo 3.1 Lite, Grok Imagine Video 1.5 Lite), $0.042 with Kling 2.5 Turbo and $0.094 with Kling 4.0 Flash at Kling's list prices. Settings shows the current comparison. A direct provider's models appear in the model menus once its key is saved, marked *direct*. fal.ai adds a node instead of models: *Recast* (Add → Video), for swapping a person in a video you already have, such as a library character into a dance clip.
 

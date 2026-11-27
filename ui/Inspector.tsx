@@ -103,7 +103,8 @@ const LABELS: Record<string, string> = {
   saturation: "Color strength", gamma: "Midtones", curves: "Look", at: "Which frame", time: "At second",
   fit_frames: "Crop the start image to the clip's shape", width: "Width", height: "Height", seed: "Seed", take: "Version",
   warmth: "Warmth", tint: "Tint", lut_strength: "LUT strength", preset: "Style", bars: "Black bars",
-  strength: "Strength", save_as: "Save the look as",
+  strength: "Strength", save_as: "Save the look as", engine: "Engine", intensity: "How real", sound: "Make sound too",
+  script: "Scene script (.py)", blend: "Blender file (.blend)", still: "Render one picture", frame: "Frame",
   ...Object.fromEntries(FILM_CONTROLS.map((k) => [k, FILM_CONTROL_INFO[k].label])),
 };
 export const VALUE_LABELS: Record<string, Record<string, string>> = {
@@ -111,6 +112,11 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   at: { last: "The last frame", first: "The first frame", time: "A moment I pick" },
   duration: {},
   preset: Object.fromEntries(Object.entries(FILM_PRESETS).map(([id, p]) => [id, p.title])),
+  engine: {
+    "h3-max-3d": "MiniMax H3 Max 3D to Video (made for previs)", "ltx-render-to-real": "LTX 2.3 Render to Real (cheapest, follows motion best)",
+    "kling-4-edit": "Kling 4.0 Edit (follows character pictures)", "kling-4-flash-edit": "Kling 4.0 Flash Edit (cheaper Kling, 720p)",
+  },
+  intensity: { light: "Light (keeps more of the render)", strong: "Strong", "strong-v2": "Strong v2 (newest)" },
   bars: { none: "None", "1.85:1": "1.85:1 (wide film)", "2.39:1": "2.39:1 (scope)", "4:3": "4:3 (old TV, bars at the sides)" },
 };
 const signed = (v: number) => (v > 0 ? `+${v.toFixed(2)}` : v.toFixed(2));

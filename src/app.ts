@@ -58,6 +58,7 @@ const ConfigSchema = z.object({
 const PROMPT_GUIDE: Record<string, string> = {
   "image.generate": "an image model. Describe one frame: subject, what they are doing, setting, framing and lens, light, colour, style. If reference images are connected, say how to use them (\"the product from the reference image\").",
   "video.generate": "a video model. Describe what happens over a few seconds: the action, how the subject moves, how the camera moves, the mood. When a start image is connected, do not re-describe what is in it; describe only the motion. Words to be spoken go in quotes.",
+  "video.blockout": "a model that turns a rough 3D blockout video (grey stand-ins, flat-colored blocks) into a finished shot, keeping its camera, staging and motion. Do not describe the motion or the camera; they come from the blockout. Say what each stand-in really is (\"the grey mannequin is …\", \"the tall blocks are …\"), what people wear, the place, materials, weather, light, lens and film look.",
   "audio.music": "a music model. Give genre, mood, tempo, instruments and how it develops. Say \"instrumental, no vocals\" unless singing was asked for.",
 };
 

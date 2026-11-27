@@ -65,6 +65,29 @@ export async function falFile(path: string): Promise<string> {
   return `data:${f.type || "application/octet-stream"};base64,${Buffer.from(await f.arrayBuffer()).toString("base64")}`;
 }
 
+/**
+ * A local file uploaded to fal's storage, as the https link it is served at. Some models only take a
+ * public link (H3 Max 3D to Video), and a video is far smaller sent as a file than as base64 in the body.
+ */
+export async function falUpload(path: string): Promise<string> {
+  const f = Bun.file(path);
+  const type = f.type.split(";")[0] || "application/octet-stream";
+  const name = path.split("/").at(-1) ?? "file";
+  const r = await call<{ upload_url: string; file_url: string }>("https://rest.alpha.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3", {
+    method: "POST", body: JSON.stringify({ content_type: type, file_name: name }),
+  });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(r.upload_url, { method: "PUT", headers: { "Content-Type": type }, body: f, signal: AbortSignal.timeout(300_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return r.file_url;
+    } catch (e) {
+      if (attempt >= 2) throw new Error(`Uploading ${name} to fal.ai failed: ${e instanceof Error ? e.message : e}. Nothing was charged; try again.`);
+      await Bun.sleep(1500 * 2 ** attempt);
+    }
+  }
+}
+
 interface QueueStatus {
   status: "IN_QUEUE" | "IN_PROGRESS" | "COMPLETED";
   request_id: string;

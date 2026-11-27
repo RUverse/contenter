@@ -44,7 +44,7 @@ export const PROVIDERS: Provider[] = [
     id: "fal",
     name: "fal.ai",
     secret: "FAL_KEY",
-    about: "Models OpenRouter doesn't offer: MiniMax H3 Max Recast, which swaps the people in a video for the people in your photos (the Recast node), keeping the moves, camera and sound.",
+    about: "Models OpenRouter doesn't offer: Blockout → Video (a rough 3D render made into the finished shot) and MiniMax H3 Max Recast, which swaps the people in a video for the people in your photos (the Recast node), keeping the moves, camera and sound.",
     billing: "Pay as you go from credit you top up. Recast: $0.17/s of video at 1080p ($0.085 at 768p), plus about $0.15 per second of source video.",
     keyUrl: "https://fal.ai/dashboard/keys",
     pricingUrl: "https://fal.ai/pricing",
