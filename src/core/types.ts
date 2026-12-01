@@ -1,20 +1,23 @@
 import type { z } from "zod";
 
-export type MediaKind = "image" | "video" | "audio";
-/** What a node can take or give: a media kind, or free text typed into the node (prompt, script). */
-export type DataKind = MediaKind | "text";
+/** What a node makes. "text" is words (a description of a picture), wired into other nodes' prompts. */
+export type MediaKind = "image" | "video" | "audio" | "text";
+/** What a node can take or give: something another node made, or free text typed into the node (prompt, script). */
+export type DataKind = MediaKind;
 
-/** A piece of media produced or loaded by a node. Always a file on disk. */
+/** Something produced or loaded by a node. Always a file on disk. */
 export interface Media {
   kind: MediaKind;
   path: string;
-  /** Pixels; 0 for audio. */
+  /** Pixels; 0 for audio and text. */
   width: number;
   height: number;
   /** Seconds, videos and audio. */
   duration?: number;
   /** Videos: has a soundtrack. */
   hasAudio?: boolean;
+  /** Text: the words themselves (the file holds the same). */
+  text?: string;
   /** How this output was made: USD spent and wall-clock seconds (generated nodes). */
   stats?: { cost?: number; seconds?: number };
 }
@@ -27,6 +30,11 @@ export interface InputSpec {
   label?: string;
   /** Hidden on the card until it is connected or the one before it is (keeps cards short). */
   more?: boolean;
+  /**
+   * Text inputs: the param the connected words are added to, after what is typed there. The
+   * engine does this before the node runs, so the node only ever sees the finished param.
+   */
+  into?: string;
 }
 
 export interface NodeContext {

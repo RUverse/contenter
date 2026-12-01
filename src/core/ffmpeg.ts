@@ -3,7 +3,8 @@ import type { Media, MediaKind } from "./types.ts";
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]);
 const AUDIO_EXT = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]);
 
-export function kindFromPath(path: string): MediaKind {
+/** What a media file is, by its extension. */
+export function kindFromPath(path: string): Exclude<MediaKind, "text"> {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return IMAGE_EXT.has(ext) ? "image" : AUDIO_EXT.has(ext) ? "audio" : "video";
 }

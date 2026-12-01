@@ -3,12 +3,12 @@ import { FILM_BARS, FILM_CONTROLS, FILM_CONTROL_INFO, FILM_PRESETS, resolveFilm,
 import {
   MOTIONS, TRANSITIONS, api, mediaUrl, money, secs, type Clip, type JsonSchema, type Lut, type Overlay, type ProjectNode, type Sound, type TextItem,
 } from "./api";
-import { FullPrompt, SaveAsCharacter } from "./libraryForms";
+import { FullPrompt, SaveAsCharacter, libraryChanged } from "./libraryForms";
 import { LookInspector, SaveAsField } from "./LookInspector";
 import { ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft } from "./nodeform";
 import { Signature } from "./Sig";
 import {
-  FORMATS, TEXT_FIELD, canEditPicture, capabilityOptions, consumersOf, editsOf, nodeName, outputKind, replaceTargets, retryPatch, sceneTitle, soundLabel, useStudio,
+  DESCRIBE_WHAT, FORMATS, TEXT_FIELD, canEditPicture, capabilityOptions, consumersOf, editsOf, nodeName, nodeWords, outputKind, replaceTargets, retryPatch, sceneTitle, soundLabel, useStudio,
 } from "./studio";
 import { removeSelected, splitAtPlayhead } from "./Timeline";
 import { Takes } from "./Takes";
@@ -103,7 +103,7 @@ const LABELS: Record<string, string> = {
   saturation: "Color strength", gamma: "Midtones", curves: "Look", at: "Which frame", time: "At second",
   fit_frames: "Crop the start image to the clip's shape", width: "Width", height: "Height", seed: "Seed", take: "Version",
   warmth: "Warmth", tint: "Tint", lut_strength: "LUT strength", preset: "Style", bars: "Black bars",
-  strength: "Strength", save_as: "Save the look as",
+  strength: "Strength", save_as: "Save the look as", what: "What to describe",
   ...Object.fromEntries(FILM_CONTROLS.map((k) => [k, FILM_CONTROL_INFO[k].label])),
 };
 export const VALUE_LABELS: Record<string, Record<string, string>> = {
@@ -111,6 +111,7 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   at: { last: "The last frame", first: "The first frame", time: "A moment I pick" },
   duration: {},
   preset: Object.fromEntries(Object.entries(FILM_PRESETS).map(([id, p]) => [id, p.title])),
+  what: DESCRIBE_WHAT,
   bars: { none: "None", "1.85:1": "1.85:1 (wide film)", "2.39:1": "2.39:1 (scope)", "4:3": "4:3 (old TV, bars at the sides)" },
 };
 const signed = (v: number) => (v > 0 ? `+${v.toFixed(2)}` : v.toFixed(2));
@@ -216,6 +217,8 @@ function NodeInspector({ node }: { node: ProjectNode }) {
   if (node.type === "image.generate" && im && !im.seed) hidden.add("seed");
   if (node.type === "video.frame" && draft.at !== "time") hidden.add("time");
   if (node.type === "media.adjust" && !draft.lut) hidden.add("lut_strength");
+  // no menu of chat models: the id is typed, and left empty for the default
+  if (node.type === "image.describe") { hidden.delete("model"); advanced.add("model"); }
 
   const field = (key: string, schema: JsonSchema) => {
     const value = draft[key];
@@ -279,12 +282,14 @@ function NodeInspector({ node }: { node: ProjectNode }) {
 
       {out && (
         <dl className="facts">
-          <div><dt>Result</dt><dd className="num">{out.kind === "audio" ? `${secs(out.duration ?? 0)} of sound` : `${out.width}×${out.height}${out.duration ? `, ${secs(out.duration)}` : ""}${out.audio ? ", with sound" : ""}`}</dd></div>
+          <div><dt>Result</dt><dd className="num">{out.kind === "text" ? `${(out.text ?? "").split(/\s+/).filter(Boolean).length} words` : out.kind === "audio" ? `${secs(out.duration ?? 0)} of sound` : `${out.width}×${out.height}${out.duration ? `, ${secs(out.duration)}` : ""}${out.audio ? ", with sound" : ""}`}</dd></div>
           {out.stats?.cost ? <div><dt>Cost</dt><dd className="num cost">{money(out.stats.cost)}</dd></div> : null}
           {out.stats?.seconds && def.paid ? <div><dt>Took</dt><dd className="num">{secs(out.stats.seconds)}</dd></div> : null}
           <div><dt>File</dt><dd><a href={mediaUrl(out.file)} target="_blank" rel="noreferrer">Open</a></dd></div>
         </dl>
       )}
+
+      {node.kind === "text" && <Words node={node} />}
 
       {!out && node.previous && <StaleNote node={node} />}
 
@@ -313,13 +318,13 @@ function NodeInspector({ node }: { node: ProjectNode }) {
         </div>
       )}
 
-      {def.paid && <Takes node={node} />}
+      {def.paid && node.kind !== "text" && <Takes node={node} />}
 
       <UsedBy node={node} />
       <SaveAsCharacter node={node} />
 
       <div className="fields">
-        {"model" in props && (
+        {"model" in props && hidden.has("model") && (
           <label className="field wide">
             <span className="field-label">Model</span>
             <ModelSelect node={node} form={form} />
@@ -327,6 +332,16 @@ function NodeInspector({ node }: { node: ProjectNode }) {
         )}
         {textKey && <div className="field wide"><PromptBox node={node} form={form} rows={isTextNode ? 3 : 6} labelled /></div>}
         {textKey && <FullPrompt text={String(draft[textKey] ?? "")} />}
+        {Object.entries(def.inputs).filter(([name, spec]) => spec.into && node.inputs[name]).map(([name]) => {
+          const from = s.project.nodes.find((n) => n.id === node.inputs[name]);
+          const words = from && nodeWords(from);
+          return (
+            <p key={name} className="hint field wide added-words">
+              Added to the end when it runs, from <button type="button" className="link-btn" onClick={() => from && s.select({ kind: "node", id: from.id })}>{from ? nodeName(from) : node.inputs[name]}</button>
+              {words ? <>: <span className="added-words-text">{words}</span></> : " (not written yet: it is made first)."}
+            </p>
+          );
+        })}
         {isTextNode && <TextStyleFields t={draft as Partial<TextItem>} update={(patch) => set(patch)} />}
         {node.type === "media.load" && (
           <SelectField wide label="File" value={draft.path || null} none="Choose a file" options={imageAssets.filter((a) => !draft.expects || a.kind === draft.expects).map((a) => a.path)}
@@ -377,6 +392,49 @@ function NodeInspector({ node }: { node: ProjectNode }) {
           if (await s.act(() => api.removeNode(projectName, node.id))) { s.select(null); s.refresh(); }
         }}>Delete node</button>
       </div>
+    </div>
+  );
+}
+
+/** The words a text node made: read them, copy them, or keep them as a style for other projects. */
+function Words({ node }: { node: ProjectNode }) {
+  const s = useStudio();
+  const [naming, setNaming] = useState(false);
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const words = nodeWords(node);
+  if (!words) return <p className="hint">Nothing written yet. Connect a picture and press Generate.</p>;
+  const copy = () => void navigator.clipboard.writeText(words).then(() => s.notify("Copied."), () => s.notify("Couldn't copy. Select the text and copy it by hand.", "error"));
+  const save = async () => {
+    if (!title.trim()) return;
+    setBusy(true);
+    const item = await s.act(() => api.saveLibrary({ kind: "style", title: title.trim(), text: words }));
+    setBusy(false);
+    if (!item) return;
+    libraryChanged();
+    setNaming(false);
+    setTitle("");
+    s.notify(`Saved “${item.title}” to your library. Write ${item.token} in any prompt to use it.`);
+  };
+  return (
+    <div className="words">
+      <p className={node.output ? "words-text" : "words-text is-stale"}>{words}</p>
+      {naming ? (
+        <div className="words-save">
+          <input type="text" value={title} placeholder="Name the style" aria-label="Name the style" autoFocus maxLength={80}
+            onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") void save(); if (e.key === "Escape") setNaming(false); }} />
+          <button type="button" className="btn small primary" disabled={busy || !title.trim()} onClick={() => void save()}>{busy ? "Saving…" : "Save"}</button>
+          <button type="button" className="btn small ghost" onClick={() => setNaming(false)}>Cancel</button>
+        </div>
+      ) : (
+        <div className="words-tools">
+          <button type="button" className="link-btn" onClick={copy}>Copy</button>
+          <button type="button" className="link-btn" onClick={() => setNaming(true)}
+            title="Keeps these words in your library, to use in any prompt of any project">Save as a style</button>
+        </div>
+      )}
+      <p className="hint">Connect this node to the “Text to add” input of an image or video node: these words go at the end of that prompt.</p>
     </div>
   );
 }

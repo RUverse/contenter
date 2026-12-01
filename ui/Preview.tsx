@@ -42,13 +42,14 @@ export function Preview() {
     const earlier = !!node && !node.output && !!o;
     const media: { file: string; kind: Kind } | null = o ? { file: o.file, kind: o.kind } : null;
     if (media && node && o) {
-      body = media.kind === "video"
+      body = media.kind === "text" ? <p className="frame-words">{o.text}</p>
+        : media.kind === "video"
         ? <video key={media.file} src={mediaUrl(media.file)} controls playsInline loop autoPlay muted />
         : media.kind === "audio"
           ? <div className="frame-audio"><img src={thumbUrl(media.file, 480)} alt="" /><audio key={media.file} src={mediaUrl(media.file)} controls /></div>
           : <img src={mediaUrl(media.file)} alt={`Result of ${node.id}`} />;
       caption = (
-        <>{earlier ? "Earlier result, out of date. " : ""}{node.title}, {o.kind === "audio" ? "sound" : `${o.width}×${o.height}`}{o.duration ? `, ${secs(o.duration)}` : ""}{o.stats?.cost ? `, ${money(o.stats.cost)}` : ""}. <a href={mediaUrl(media.file)} target="_blank" rel="noreferrer">Open</a></>
+        <>{earlier ? "Earlier result, out of date. " : ""}{node.title}, {o.kind === "text" ? "text" : o.kind === "audio" ? "sound" : `${o.width}×${o.height}`}{o.duration ? `, ${secs(o.duration)}` : ""}{o.stats?.cost ? `, ${money(o.stats.cost)}` : ""}. <a href={mediaUrl(media.file)} target="_blank" rel="noreferrer">Open</a></>
       );
     } else {
       body = <p className="frame-empty">{node ? (node.status === "empty" ? "Choose a file for this node." : "Not made yet. Press Generate on the node.") : "Select a node to see its result here."}</p>;

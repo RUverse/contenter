@@ -22,6 +22,7 @@ const file = (root: string) => join(root, ".cache", "durations.jsonl");
 const GUESS: Record<string, number> = {
   "image.generate": 25,
   "image.edit": 30,
+  "image.describe": 10,
   "video.generate": 180,
   "video.avatar": 180,
   "audio.speech": 15,

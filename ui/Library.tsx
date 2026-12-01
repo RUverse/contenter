@@ -11,6 +11,7 @@ export const DND_ASSET = "application/x-studio-asset";
 const ITEMS: { group: Group; title: string; type: string; hint: string; price?: string; gives: Kind; wire: boolean }[] = [
   { group: "image", title: "Text → Image", type: "image.generate", gives: "image", wire: false, hint: "A new picture from your description.", price: "from 1¢" },
   { group: "image", title: "Image → Image", type: "image.generate", gives: "image", wire: true, hint: "Change a picture, or put the same person or product in a new scene.", price: "from 1¢" },
+  { group: "image", title: "Describe image", type: "image.describe", gives: "text", wire: true, hint: "Writes down a picture's style, or everything in it, as words another node can use.", price: "under 1¢" },
   { group: "video", title: "Image → Video", type: "video.generate", gives: "video", wire: true, hint: "Bring a still picture to life.", price: "from 3¢ a second" },
   { group: "video", title: "Text → Video", type: "video.generate", gives: "video", wire: false, hint: "A clip straight from your description.", price: "from 3¢ a second" },
   { group: "video", title: "Recast", type: "video.recast", gives: "video", wire: true, hint: "Swap the people in a video for the people in your photos, keeping the moves, camera and sound.", price: "about 30¢ a second" },

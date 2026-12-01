@@ -362,6 +362,9 @@ export async function chat(body: Record<string, unknown>): Promise<{ text: strin
   return { text, cost: res.usage?.cost ?? 0 };
 }
 
+/** The chat model that looks at pictures unless config.json names another (visionModel). */
+export const DEFAULT_VISION_MODEL = "anthropic/claude-sonnet-5.5";
+
 /** A picture in a chat message, for models that see images: content: [{ type: "text", ... }, imagePart(url)]. */
 export const imagePart = (dataUrl: string) => ({ type: "image_url", image_url: { url: dataUrl } }) as const;
 

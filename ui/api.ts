@@ -1,8 +1,9 @@
 // Typed client for the local server (src/server.ts). Shapes mirror src/app.ts.
 
-export type Kind = "image" | "video" | "audio";
-/** A media kind, or free text typed into a node (prompt, script). */
-export type DataKind = Kind | "text";
+/** What a node makes. "text" is words (a description of a picture) that other nodes add to their prompt. */
+export type Kind = "image" | "video" | "audio" | "text";
+/** Something a node made, or free text typed into a node (prompt, script). */
+export type DataKind = Kind;
 /** What a node takes or gives; a nested list means "one of these". */
 export type Sig = (DataKind | DataKind[])[];
 export type Category = "source" | "filter" | "generate";
@@ -15,6 +16,8 @@ export interface OutputInfo {
   height: number;
   duration?: number;
   audio?: boolean;
+  /** Text results: the words. */
+  text?: string;
   stats?: { cost?: number; seconds?: number };
 }
 
@@ -177,7 +180,11 @@ export interface JsonSchema {
   maximum?: number;
 }
 
-export interface InputSpec { kind: Kind | Kind[]; optional: boolean; label: string; more: boolean; description?: string }
+export interface InputSpec {
+  kind: Kind | Kind[]; optional: boolean; label: string; more: boolean; description?: string;
+  /** Text inputs: the setting the connected words are added to. */
+  into?: string;
+}
 
 export interface NodeType {
   type: string;
