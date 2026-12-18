@@ -312,7 +312,7 @@ function Editor({ name, notify, openSettings, providersVersion }: { name: string
       </div>
     );
   }
-  if (!ctx) return <div className="empty-app"><p>Opening…</p></div>;
+  if (!ctx) return <div className="empty-app"><p className="project-opening" role="status">Opening…</p></div>;
 
   return (
     <Ctx.Provider value={ctx}>

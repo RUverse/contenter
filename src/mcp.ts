@@ -53,7 +53,11 @@ Cost rules:
 - Tell the user the estimate before spending more than about $0.50, and prefer cheap models. list_models has current prices and what each model supports.
 - A daily budget is enforced by the server, and a project can have its own spending cap (get_storyboard → spending). If either blocks a run, ask the user; do not try to work around them.`;
 
-const server = new McpServer({ name: "contenter", version: "0.5.0" }, { instructions: INSTRUCTIONS });
+const icon = await Bun.file(`${ROOT}/spiral-eye-logo/favicon.png`).bytes();
+const server = new McpServer({
+  name: "contenter", version: "0.5.0",
+  icons: [{ src: `data:image/png;base64,${Buffer.from(icon).toString("base64")}`, mimeType: "image/png", sizes: ["64x64"] }],
+}, { instructions: INSTRUCTIONS });
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const text = (x: unknown): Content => ({ type: "text", text: typeof x === "string" ? x : JSON.stringify(x, null, 1) });
