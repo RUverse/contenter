@@ -29,6 +29,44 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 
 ## Next
 
+### Game reels: from a recording to a post
+
+The first complete job Contenter should do end to end: take gameplay recordings, make vertical reels from them, and post them to Instagram, YouTube Shorts and TikTok. Trim, split, speed, transitions, text, music that ducks and a 1080x1920 export at up to 60 fps exist. What is missing, in order:
+
+**1. Make recordings usable**
+- Large files. Uploads stop at 128 MB (Bun's default; a bigger file gets HTTP 413) and are held in memory, which is a minute or two of gameplay. Stream uploads to disk, and let a local install use a file where it is, without copying it.
+- Reframing per clip. A 16:9 recording on a 9:16 timeline is cut to its middle, about a third of its width. Each clip needs a layout: a crop you drag (with a start and end position, so it follows the action), the whole picture over a blurred background, or two areas stacked (gameplay above; the HUD, a face camera or a second angle below).
+- A font that ships with the app. The default, Avenir Next, exists only on Macs, so exporting any text fails on Linux and Windows.
+
+**2. Make a good reel quickly**
+- Mark moments: play a long recording, press a key at each good moment, and get each as a clip. Then suggestions from loudness and motion peaks, reusing the video analysis. Gameplay often has no speech, so finding clips from a transcript is not enough.
+- Punch: freeze frame, speed ramp, zoom on a point, and a few sound effects.
+- Captions (below), for a voiceover or commentary.
+- A *Game reel* workflow: hook, gameplay, payoff, end card with the game's name and where to get it.
+- Safe areas: show each app's buttons and caption area over the preview.
+
+**3. Post it** (rules checked in the platforms' own docs, 21 December 2026)
+- A **Publish** panel on a finished export: caption, hashtags and cover per platform, AI-made disclosure, preview, and a record of what was posted where. Nothing is sent without a click; the agent can prepare a post, not send it.
+- *By hand* first: open the export on a phone from a QR code, with the caption ready to copy. Works for all three, needs no approval.
+- *YouTube*: directly with your own Google project. Since 2 November 2026 uploads from unverified projects are no longer locked to private; the default limit is 100 a day. Google's Personal mode needs no verification when you are the only user. YouTube can hold a video until a set time itself.
+- *Instagram*: directly with your own Meta app. Needs a professional (business or creator) account; an app that serves only your own account needs no App Review. Uploading a file from this computer needs the Facebook Login or Unified Login variant; the Instagram Login variant only takes a public link. Trial reels (shown to non-followers first) are available.
+- *TikTok*: not directly with a personal app. TikTok's review refuses apps for private or personal use, and an app that hasn't been audited can only post privately. Options: by hand, a posting service that has been audited (Zernio, Upload-Post) as one more provider with its key in Settings, or our own audited app once Contenter is a public product with a website.
+- Scheduling Instagram and TikTok needs something that is on at that time: an always-on Contenter (a home server) or a posting service.
+
+**4. Learn from it**
+- Views, retention and likes per post next to the project that made it, so the next hook is chosen on evidence.
+
+### Easy to download and run
+
+Keep one app: a local server with a web interface. The editor needs ffmpeg, large local files and keys that stay on your machine, which a hosted website can't give; and the same server can run at home and be opened from a laptop or phone, which a purely native app can't. So the native part is a shell around it, not a second app.
+
+- **Separate the data folder from the code.** Today both are the repo folder, so a packaged app has nowhere to write. Projects, media, results, library and keys move to one folder the user can choose (`~/Contenter` by default), with existing folders found and kept. This comes first: it also makes updates, backups and moving to another computer safe.
+- **One download per system** with `bun build --compile`. Tried in December 2026 on Linux: with a separate data folder, a single file served the editor, took an upload and exported a 1080x1920 60 fps video with text. Still to do: include ffmpeg (and meet its licence terms), the built-in LUTs, workflows and starters, and give the MCP server a command that doesn't need the repo. Build and test on each system, since the text renderer is a native module.
+- **Then a desktop shell** with its own window, a file picker, drag and drop from the Finder, export notifications and updates. Tauri with the compiled server inside is the first candidate: small, and the most mature of the light ones. Electrobun fits Bun best but did worst in an independent comparison (July 2026); Electron is the safe fallback if the system's own web view causes trouble. Mac and Windows need code signing, or people get a warning when they open it.
+- Not a rewrite in Swift or similar, unless real-time playback of many layers becomes the bottleneck.
+
+**What decides more than native or web:** whether Contenter stays a tool people run with their own keys, or becomes a product with one-click *Connect TikTok*. One-click connection for other people needs apps approved by Google, Meta and TikTok, a website with a privacy policy, and a small server to keep the app secrets, which can't be in a download or an open repo.
+
 ### Subtitles and captions
 
 Burned-in captions are what makes a reel watchable with the sound off, and the piece most worth taking from [OpenShorts](https://github.com/mutonby/openshorts), which transcribes with faster-whisper at word level and burns the result in with a choice of styles.
@@ -52,10 +90,9 @@ OpenShorts dubs through ElevenLabs into 30+ languages with voice cloning. The sa
 ### More from OpenShorts worth having
 
 - **Long video → clips**: paste a link or upload a long video, find the best moments from the transcript with a text model, and put each on the timeline as a clip.
-- **Reframing**: turn 16:9 footage into 9:16 by following the speaker's face, with a blurred-background layout as the fallback.
+- **Reframing on a face**: follow the speaker automatically, on top of the manual reframing in *Game reels*.
 - **Hook overlays**: suggest the opening line from what is said in the clip, as an editable text item.
 - **Edit by transcript**: click words to cut them out.
-- **Publishing**: post or schedule the export to TikTok, Instagram and YouTube from the editor.
 - **Titles, descriptions and thumbnails** for the finished video.
 
 ### Motion graphics
@@ -80,7 +117,7 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 **Editing**
 - Overlays with position and size: logo in a corner, picture-in-picture
 - Keyframes for position, scale and opacity; text animation presets
-- Speed ramps, reverse, freeze frame
+- Reverse (speed ramps and freeze frame are in *Game reels*)
 - Beat detection to cut on the music
 - A Compare view in the editor (the agent has `compare`): the reference next to your clips at matched moments
 
