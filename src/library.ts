@@ -360,7 +360,7 @@ export class StudioLibrary {
       nodes.push({ id: nid, path, added: true, ...(view ? { view } : {}) });
     }
     if (nodes.some((n) => n.added)) {
-      this.studio.engine.check(p.graph, nodes.map((n) => n.id));
+      this.studio.engine.check(p.graph, nodes.map((n) => n.id), false);
       await saveProject(this.studio.root, p);
     }
     return {
@@ -401,7 +401,7 @@ export class StudioLibrary {
     }
     // same picture, same length: trims stay as they are
     clip.node = last;
-    this.studio.engine.check(p.graph, added);
+    this.studio.engine.check(p.graph, added, false);
     await saveProject(this.studio.root, p);
     return { clip: clip.id, nodes: added, shows: last, look: style.token };
   }

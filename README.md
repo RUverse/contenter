@@ -74,8 +74,9 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 | in the library | type | takes → gives | |
 |---|---|---|---|
 | Your media | `media.load` | → image, video or audio | a file from `assets/`, or an empty slot to fill |
-| Text → Image, Image → Image | `image.generate` 💲 | text + images → image | up to 8 reference images keep a person or product the same (a character's sheet, a product, a place), or are edited |
-| Text → Video, Image → Video | `video.generate` 💲 | text + image → video (+ sound) | start and end images; the card says *with sound* or *silent*, and the model menu says which models can make sound |
+| Text → Image, Image → Image | `image.generate` 💲 | text + images → image | up to 8 reference images keep a person or product the same (a character's sheet, a product, a place), or are edited; *Text to add* takes another node's words |
+| Describe image | `image.describe` 💲 | image → text | a reverse prompt: a vision model writes down a picture's style (or what is in it, or a full prompt for it). Connect it to *Text to add* on an image or video node and the words go at the end of that prompt, so one reference picture gives several nodes the same look. Copy the words, or save them as a library style |
+| Text → Video, Image → Video | `video.generate` 💲 | text + image → video (+ sound) | start and end images; the card says *with sound* or *silent*, and the model menu says which models can make sound; *Text to add* takes another node's words |
 | Image → 3D | `model.generate` 💲 | image (up to 4) → 3D model | a textured 3D model (`.glb`) of the thing or person in the picture, plus pictures of it from the front, right, back and left. Connect the same thing from other sides (a character sheet's side and back views) and Meshy doesn't have to guess them. Meshy 7.5 (best), 7.1, or 6 Lite (cheaper, less detail); Ultra detail, material maps, an A or T pose for characters, a face count for lighter files. Needs the Meshy key |
 | 3D → Image | `model.view` | 3D model → image | the model from the front, right, back or left, to use as a reference picture or a start image (a turnaround from one photo) |
 | Talking photo | `video.avatar` 💲 | image + text → video + audio | a photo says exactly your script, lip-synced |
@@ -189,7 +190,7 @@ The CLI has no budget caps, since you run it yourself, but it still writes to th
 - **Bad settings fail before spending.** Settings are checked against the model's published capabilities first.
 - **One ffmpeg pass per render.** Trims, speed, transitions, text and the sound mix happen in a single command; an unchanged timeline returns the cached render at once.
 - **Prices learned from use.** Models billed by the token (Nano Banana, GPT Image) have no list price, so their estimate is what they cost in your last runs, from the ledger.
-- **Cheap models first.** Model menus are sorted by price, and `config.json` → `promptModel` picks the small text model behind *Improve prompt*; `visionModel` picks the one that drafts a plan from a reference video.
+- **Cheap models first.** Model menus are sorted by price, and `config.json` → `promptModel` picks the small text model behind *Improve prompt*; `visionModel` picks the one that looks at pictures: it drafts a plan from a reference video and writes for *Describe image* (a node can name a cheaper one under More settings).
 - **Nothing you paid for is lost.** Every paid result is recorded in `.cache/takes/`, so a version can always be found and used again, and a node's last error is kept in `.cache/last/` until it is fixed.
 - **Refusals are spotted early.** Known model rules (such as Seedance refusing start images with realistic faces it didn't make) are warned about before spending; a refused request costs nothing.
 

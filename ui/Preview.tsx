@@ -43,7 +43,8 @@ export function Preview() {
     const earlier = !!node && !node.output && !!o;
     const media: { file: string; kind: Kind } | null = o ? { file: o.file, kind: o.kind } : null;
     if (media && node && o) {
-      body = media.kind === "model"
+      body = media.kind === "text" ? <p className="frame-words">{o.text}</p>
+        : media.kind === "model"
         ? <ModelView file={media.file} label={`3D model made by ${node.id}`} />
         : media.kind === "video"
         ? <video key={media.file} src={mediaUrl(media.file)} controls playsInline loop autoPlay muted />
@@ -51,7 +52,7 @@ export function Preview() {
           ? <div className="frame-audio"><img src={thumbUrl(media.file, 480)} alt="" /><audio key={media.file} src={mediaUrl(media.file)} controls /></div>
           : <img src={mediaUrl(media.file)} alt={`Result of ${node.id}`} />;
       caption = (
-        <>{earlier ? "Earlier result, out of date. " : ""}{node.title}, {o.kind === "audio" ? "sound" : o.kind === "model" ? "3D model, drag to turn it" : `${o.width}×${o.height}`}{o.duration ? `, ${secs(o.duration)}` : ""}{o.stats?.cost ? `, ${money(o.stats.cost)}` : ""}. {o.kind === "model"
+        <>{earlier ? "Earlier result, out of date. " : ""}{node.title}, {o.kind === "text" ? "text" : o.kind === "audio" ? "sound" : o.kind === "model" ? "3D model, drag to turn it" : `${o.width}×${o.height}`}{o.duration ? `, ${secs(o.duration)}` : ""}{o.stats?.cost ? `, ${money(o.stats.cost)}` : ""}. {o.kind === "model"
           ? <a href={mediaUrl(media.file)} download={`${node.id}.glb`}>Download .glb</a>
           : <a href={mediaUrl(media.file)} target="_blank" rel="noreferrer">Open</a>}</>
       );

@@ -6,7 +6,8 @@ const AUDIO_EXT = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]);
 /** 3D models: binary glTF, one self-contained file (what Meshy and most tools export). */
 const MODEL_EXT = new Set(["glb"]);
 
-export function kindFromPath(path: string): MediaKind {
+/** What a media file is, by its extension. */
+export function kindFromPath(path: string): Exclude<MediaKind, "text"> {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return IMAGE_EXT.has(ext) ? "image" : AUDIO_EXT.has(ext) ? "audio" : MODEL_EXT.has(ext) ? "model" : "video";
 }

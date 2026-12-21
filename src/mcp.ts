@@ -25,6 +25,7 @@ How a project is put together
 - Canvas per clip: pass scene: "<clip id>" to add_node so the node appears on that clip's canvas, and point the clip at the node that makes its picture (clip.node). Nodes used by several clips (a character sheet, a product photo) get no scene: they are shared.
 - Nodes say what they take and give, e.g. image + text → video. list_node_types has every node, its inputs and params; get_project shows each node as wired now. An output only connects to an input of the same kind.
 - 3D: model.generate (Image → 3D, Meshy) turns a picture of a product or character into a 3D model; connect more sides of the same thing (a character sheet's side and back views) as image2..image4 for a better back. A 3D model can't go on the timeline: model.view gives a picture of it from the front, right, back or left, e.g. as a reference for image.generate or a start image for video.generate (a turnaround from one photo). Needs the Meshy key.
+- To reuse how a picture looks (a reverse prompt): image.describe reads an image and gives text (its style by default, or its subject, or a full prompt). Connect that node to the text input of image.generate or video.generate and its words are added to the end of their prompt when they run; preview shows the words. For a look used across projects, save the words as a library style instead.
 - To swap a person in an existing video for a character (keep the dance, camera and sound): media.load the video → video.recast with the character's front picture as person1 (needs the fal.ai key). The prompt says who becomes whom and who stays.
 - The usual chain for one clip: image.generate (the still) → video.generate with that still as firstFrame. Keep a character or product consistent by connecting the same reference image to every image.generate (ref1). video.frame grabs the last frame of a clip to start the next one from it.
 - Workflows are saved projects to start from (list_workflows, create_project_from_workflow): e.g. a UGC product ad from one product photo.
@@ -54,7 +55,11 @@ Cost rules:
 - get_balances says what is left with each connected provider (OpenRouter dollars, Meshy credits, Kling units, fal dollars). Check it before a large run, and tell the user when a provider is nearly empty instead of letting runs fail.
 - A daily budget is enforced by the server, and a project can have its own spending cap (get_storyboard → spending). If either blocks a run, ask the user; do not try to work around them.`;
 
-const server = new McpServer({ name: "contenter", version: "0.5.0" }, { instructions: INSTRUCTIONS });
+const icon = await Bun.file(`${ROOT}/spiral-eye-logo/favicon.png`).bytes();
+const server = new McpServer({
+  name: "contenter", version: "0.5.0",
+  icons: [{ src: `data:image/png;base64,${Buffer.from(icon).toString("base64")}`, mimeType: "image/png", sizes: ["64x64"] }],
+}, { instructions: INSTRUCTIONS });
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const text = (x: unknown): Content => ({ type: "text", text: typeof x === "string" ? x : JSON.stringify(x, null, 1) });
@@ -274,7 +279,7 @@ server.registerTool("get_project", {
 
 server.registerTool("add_node", {
   title: "Add node",
-  description: "Add a node to the project graph. Params and inputs are validated immediately; nothing runs.",
+  description: "Add a node to the project graph. Params and inputs are validated immediately; nothing runs. Inputs can be connected later with update_node: connect_first in the reply names the ones the node needs before it can run.",
   inputSchema: {
     project,
     id: z.string().describe("unique, descriptive id, e.g. shot1_frame, shot1_video"),
@@ -640,7 +645,7 @@ server.registerTool("keep_edits", {
 
 server.registerTool("preview", {
   title: "Preview",
-  description: "A strip of evenly spaced frames from a node's output or the rendered reel, so you can check motion, framing and artifacts. For audio it is the waveform plus the duration.",
+  description: "A strip of evenly spaced frames from a node's output or the rendered reel, so you can check motion, framing and artifacts. For audio it is the waveform plus the duration; for a text node (image.describe), its words.",
   inputSchema: {
     project,
     target: z.string().describe('node id, or "reel"'),
@@ -650,6 +655,7 @@ server.registerTool("preview", {
   annotations: readOnly,
 }, handler(async (a) => {
   const p = await studio.preview(a.project, a.target, a.frames ?? 6, a.width ?? 200);
+  if (!p.jpeg) return new RawContent([text(p.media)]);
   return new RawContent([
     { type: "image", data: Buffer.from(p.jpeg).toString("base64"), mimeType: "image/jpeg" },
     text({ ...p.media, frame_times_s: p.times }),

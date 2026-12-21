@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="272" height="216" viewBox="0 0 272 216"
+     class="spiral-eye-live" fill="currentColor" role="img" aria-label="Spiral eye">
+  <style><![CDATA[
+    /* Animate the angle and scale separately to keep the curves sharp. */
+    @property --spiral-angle {
+      syntax: "<angle>";
+      inherits: false;
+      initial-value: 0deg;
+    }
+    @property --spiral-scale {
+      syntax: "<number>";
+      inherits: false;
+      initial-value: 1;
+    }
+    @property --spiral-play {
+      syntax: "running | paused";
+      inherits: true;
+      initial-value: running;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .spiral-eye-live #eye-spiral,
+      .spiral-eye-live #eye-pupil {
+        transform: rotate(var(--spiral-angle)) scale(var(--spiral-scale));
+        animation-duration: var(--eye-period, 7.2s);
+        animation-timing-function: ease-in-out;
+        animation-iteration-count: infinite;
+        animation-play-state: var(--spiral-play, paused);
+      }
+      .spiral-eye-live #eye-spiral {
+        transform-origin: 136px 88px;
+        animation-name: spiral-eye-turn;
+      }
+      .spiral-eye-live #eye-pupil {
+        /* Pivot at the tip of the inner curve to keep the join closed. */
+        transform-origin: 138px 52px;
+        animation-name: spiral-eye-pulse;
+      }
+    }
+    @keyframes spiral-eye-turn {
+      0%, 100% { --spiral-angle: 0deg;    --spiral-scale: 1; }
+      26%      { --spiral-angle: 3.75deg; --spiral-scale: 1.012; }
+      65%      { --spiral-angle: -3deg;   --spiral-scale: .99; }
+    }
+    @keyframes spiral-eye-pulse {
+      0%, 100% { --spiral-angle: 0deg;  --spiral-scale: 1; }
+      21%      { --spiral-angle: 4deg;  --spiral-scale: 1.055; }
+      55%      { --spiral-angle: -4deg; --spiral-scale: .96; }
+      81%      { --spiral-angle: 1deg;  --spiral-scale: 1.015; }
+    }
+  ]]></style>
+  <path id="eye-frame" fill-rule="evenodd" d="
+    M6 128
+    C39 54 67 4 128 4
+    C189 4 236 54 266 128
+    C268.1 133.18 267.23 137.22 263 141
+    C216 183 184 212 134 212
+    C84 212 49 183 9 141
+    C5.2 137.01 3.69 133.18 6 128Z
+    M60 80
+    Q47.67 100.87 38.04 126.24
+    Q36.99 129 39.02 131.15
+    Q51.16 144 65 156
+    C55 134 53 104 60 80Z
+    M91 47
+    C61.9 89.68 64.79 132.37 86.9 166.83
+    Q88.95 170.03 92.45 171.59
+    C105.31 177.34 118.31 181 133 181
+    C168.2 181 195.75 159.97 231.55 130.05
+    Q234.01 127.99 232.89 125
+    C209.97 63.83 178.26 28 133 28
+    C118 28 102 35 91 47Z"/>
+  <g id="eye-spiral">
+    <path fill-rule="evenodd" d="
+      M107 20
+      C90.83 39 81 66 81 92
+      C81 130 102 162 134 162
+      C168 162 197 125.875 197 88
+      C197 59 180 36 163 21
+      Q135 14 107 20Z
+      M134 30
+      C155.3 30 173 57 173 83
+      C173 108 156.65 128 134 128
+      C114 128 102 112.4 102 91
+      C102 65 119.7 44 138 52Z"/>
+    <path id="eye-pupil" d="
+      M138 52
+      C120 61 113 93 131 98
+      C146 102.167 161 85 161 66
+      C161 43 139 25 114 21Z"/>
+  </g>
+</svg>

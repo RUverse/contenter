@@ -56,21 +56,28 @@ export const imageGenerate: NodeDef<P> = {
   hint: "A new picture from your description. Connect a photo to keep a person or product the same, or to edit it.",
   description:
     "Text → image, or text + reference images → image (connect up to 8 images to ref1..ref8; the model must take that many, see list_models). Use it to put a " +
-    "character into a new scene or pose for a first frame, keeping their identity from the reference. Paid.",
+    "character into a new scene or pose for a first frame, keeping their identity from the reference. " +
+    "Text from another node (image.describe) connected to the text input is added to the end of the prompt. Paid.",
   category: "generate",
   paid: true,
   version: 1,
   io: { takes: ["text", "image"], gives: ["image"] },
   textParams: ["prompt"],
   output: () => "image",
-  inputs: Object.fromEntries(REFS.map((r, i) => [r, {
-    kind: "image" as const, optional: true, more: i > 0, label: i ? `Reference ${i + 1}` : "Reference image",
-    description: "reference image: a character, product or style to keep",
-  }])),
+  inputs: {
+    ...Object.fromEntries(REFS.map((r, i) => [r, {
+      kind: "image" as const, optional: true, more: i > 0, label: i ? `Reference ${i + 1}` : "Reference image",
+      description: "reference image: a character, product or style to keep",
+    }])),
+    text: {
+      kind: "text", optional: true, label: "Text to add", into: "prompt",
+      description: "words made by another node (image.describe: a style or a description); added to the end of the prompt when this runs",
+    },
+  },
   params: Params,
 
-  async validate(p, _inputs, running) {
-    if (running && !p.prompt.trim()) throw new Error("Write a prompt first.");
+  async validate(p, inputs, running) {
+    if (running && !p.prompt.trim() && !inputs.text) throw new Error("Write a prompt first.");
     const m = await imageModel(p.model);
     checkEnum(m, "aspect_ratio", p.aspect_ratio);
     checkEnum(m, "resolution", p.resolution);

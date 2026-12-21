@@ -89,6 +89,7 @@ const outputInfo = (root: string, m: Media) => ({
   file: relative(root, m.path), kind: m.kind, width: m.width, height: m.height,
   ...(m.duration ? { duration: Number(m.duration.toFixed(2)) } : {}),
   ...(m.hasAudio ? { audio: true } : {}),
+  ...(m.text !== undefined ? { text: m.text } : {}),
   ...(m.stats ? { stats: m.stats } : {}),
 });
 
