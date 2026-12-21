@@ -1,17 +1,58 @@
 import { getSecret } from "../core/secrets.ts";
 import type { Balance } from "./index.ts";
-import type { VideoDriver, VideoJob } from "./openrouter.ts";
+import type { VideoDriver, VideoJob, VideoModel } from "./openrouter.ts";
 
 /**
  * fal.ai's queue API (https://fal.ai/docs/documentation/model-apis/inference/queue), used for
  * models OpenRouter doesn't offer, such as MiniMax H3 Max Recast (people in a video replaced by
- * the people in photos). Pay as you go from prepaid credit; fal doesn't say what a request cost,
+ * the people in photos), and for HappyWan while fal sells it for less. Pay as you go from prepaid credit; fal doesn't say what a request cost,
  * so costs are booked from its published price.
  */
 
 const QUEUE = "https://queue.fal.run";
 
 export const falConnected = () => !!getSecret("FAL_KEY");
+
+/** HappyWan's list price on fal in USD per second of video; audio and input frames cost nothing extra. */
+const HAPPYWAN_PRICE: Record<string, number> = { "480p": 0.05, "720p": 0.1, "1080p": 0.2 };
+/** fal's launch offer: HappyWan at half price until 14 January 2027, 00:00 UTC. */
+export const HAPPYWAN_OFFER_ENDS = Date.UTC(2027, 0, 14);
+
+/** Video models offered through fal, in the same shape as OpenRouter's so Text → Video can use them. */
+export const FAL_VIDEO_MODELS: VideoModel[] = [
+  {
+    id: "fal/happy-wan",
+    name: "HappyWan · fal.ai",
+    provider: "fal",
+    supported_resolutions: ["480p", "720p", "1080p"],
+    default_resolution: "720p",
+    supported_aspect_ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    supported_sizes: null,
+    supported_durations: Array.from({ length: 44 }, (_, i) => i + 2),
+    default_duration: 5,
+    supported_frame_images: ["first_frame", "last_frame"],
+    generate_audio: true,
+    max_references: 0,
+    seed: false,
+    // read when asked, so the price goes back up by itself when the offer ends
+    get pricing_skus() {
+      const share = Date.now() < HAPPYWAN_OFFER_ENDS ? 0.5 : 1;
+      return Object.fromEntries(Object.entries(HAPPYWAN_PRICE).map(([res, usd]) => [`duration_seconds_${res}`, String(usd * share)]));
+    },
+    allowed_passthrough_parameters: null,
+  },
+];
+
+/** fal's endpoint for a model: one for a clip from words, one for a clip from a start and/or end image. */
+const FAL_ENDPOINTS: Record<string, { text: string; image: string }> = {
+  "fal/happy-wan": { text: "alibaba/happy-wan/text-to-video", image: "alibaba/happy-wan/image-to-video" },
+};
+
+export function falVideoEndpoint(modelId: string, fromImage: boolean): string {
+  const e = FAL_ENDPOINTS[modelId];
+  if (!e) throw new Error(`${modelId} is not a fal model this app knows`);
+  return fromImage ? e.image : e.text;
+}
 
 function key(): string {
   const k = getSecret("FAL_KEY");
@@ -66,6 +107,11 @@ export async function falFile(path: string): Promise<string> {
   return `data:${f.type || "application/octet-stream"};base64,${Buffer.from(await f.arrayBuffer()).toString("base64")}`;
 }
 
+export interface FalVideoResult {
+  video?: { url?: string; duration?: number | null };
+  duration?: number | null;
+}
+
 interface QueueStatus {
   status: "IN_QUEUE" | "IN_PROGRESS" | "COMPLETED";
   request_id: string;
@@ -74,9 +120,12 @@ interface QueueStatus {
 
 /**
  * One fal job as a driver: submit to the endpoint's queue, poll its status, then fetch the result
- * and download the video it names. `cost` is what the job is booked at once it has finished.
+ * and download the video it names. `cost` is what the job is booked at once it has finished, given
+ * the result (which says how long the clip came out).
  */
-export function falVideo(endpoint: string, buildInput: () => Promise<Record<string, unknown>>, cost: () => number | null): VideoDriver {
+export function falVideo(
+  endpoint: string, buildInput: () => Promise<Record<string, unknown>>, cost: (result: FalVideoResult) => number | null,
+): VideoDriver {
   // the job is saved as the result address fal answers the submit with (where status and result live)
   const at = (id: string) => (id.startsWith("https://") ? id : `${QUEUE}/${endpoint}/requests/${encodeURIComponent(id)}`);
   return {
@@ -96,16 +145,17 @@ export function falVideo(endpoint: string, buildInput: () => Promise<Record<stri
       const status: VideoJob["status"] = s.status === "COMPLETED" ? "completed" : s.status === "IN_PROGRESS" ? "in_progress" : "pending";
       if (status !== "completed") return { status };
       // COMPLETED also covers a request that failed: the result says which
+      let result: FalVideoResult;
       try {
-        await call(at(id));
+        result = await call<FalVideoResult>(at(id));
       } catch (e) {
         return { status: "failed", error: e instanceof Error ? e.message : String(e) };
       }
-      const c = cost();
+      const c = cost(result);
       return { status, ...(c != null ? { cost: Number(c.toFixed(4)) } : {}) };
     },
     async download(id, dest) {
-      const r = await call<{ video?: { url?: string } }>(at(id));
+      const r = await call<FalVideoResult>(at(id));
       const url = r.video?.url;
       if (!url) throw new Error("fal.ai finished the job but gave no video link");
       for (let attempt = 0; ; attempt++) {

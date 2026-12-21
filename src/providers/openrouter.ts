@@ -26,6 +26,9 @@ export interface VideoModel {
   needs_first_frame?: boolean;
   /** How many reference images it takes besides the start image. */
   max_references?: number;
+  /** What the model makes when no resolution or length is asked for. */
+  default_resolution?: string;
+  default_duration?: number;
 }
 
 /** What every video provider does: start a job, report on it, fetch the result. */

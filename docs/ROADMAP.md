@@ -17,6 +17,7 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 - Meshy as a fourth provider, for 3D: Image → 3D (one picture, or up to four sides of the same thing) with pictures of the model from every side, 3D → Image to use a side of it, and an interactive 3D preview
 - Providers as a hub: each provider's balance read from the provider (dollars, credits or units, with what expires when) in Settings and on the home screen, and for the agent (`get_balances`)
 - fal.ai as a third provider, for Recast: swap the people in an existing video for a character or anyone in a photo (MiniMax H3 Max Recast, the model behind ElevenLabs' and similar to Higgsfield's Recast)
+- HappyWan through fal.ai in Text → Video (from words, or a start and end image), at fal's launch price
 - Looks: LUTs with warmth and tint, a Film & VHS node, one look for the whole video, and Match colors, which makes a LUT from a reference frame
 - Library of styles, prompt snippets and characters, used through tokens in any prompt
 - Takes: every paid version kept; more tries or other models without changing the node; pick one for free

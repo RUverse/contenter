@@ -1,5 +1,5 @@
 import { secretHint } from "../core/secrets.ts";
-import { BalanceHidden, falBalance, testFal } from "./fal.ts";
+import { BalanceHidden, FAL_VIDEO_MODELS, falBalance, falConnected, testFal } from "./fal.ts";
 import { KLING_MODELS, klingBalance, klingConnected, testKling } from "./kling.ts";
 import { meshyBalance, testMeshy } from "./meshy.ts";
 import {
@@ -72,9 +72,9 @@ export const PROVIDERS: Provider[] = [
     id: "fal",
     name: "fal.ai",
     secret: "FAL_KEY",
-    about: "Models OpenRouter doesn't offer: MiniMax H3 Max Recast, which swaps the people in a video for the people in your photos (the Recast node), keeping the moves, camera and sound.",
-    billing: "Pay as you go from credit you top up. Recast: $0.17/s of video at 1080p ($0.085 at 768p), plus about $0.15 per second of source video.",
-    powers: ["Recast"],
+    about: "Models OpenRouter doesn't offer, or sells for more: MiniMax H3 Max Recast, which swaps the people in a video for the people in your photos (the Recast node), keeping the moves, camera and sound; and Alibaba's HappyWan video model (\"HappyWan · fal.ai\" in Text → Video), from words or a start and end image, with sound.",
+    billing: "Pay as you go from credit you top up. HappyWan: $0.05/s at 480p, $0.10 at 720p, $0.20 at 1080p, sound included, and half that until 14 January 2027. Recast: $0.17/s of video at 1080p ($0.085 at 768p), plus about $0.15 per second of source video.",
+    powers: ["HappyWan video", "Recast"],
     keyUrl: "https://fal.ai/dashboard/keys",
     pricingUrl: "https://fal.ai/pricing",
     billingUrl: "https://fal.ai/dashboard/billing",
@@ -134,15 +134,18 @@ export function providerStatus() {
   return PROVIDERS.map(({ test: _, balance, ...p }) => ({ ...p, has_balance: !!balance, connected: !!secretHint(p.secret), key_hint: secretHint(p.secret) }));
 }
 
+/** Video models reached through a provider's own API rather than OpenRouter. */
+export const DIRECT_VIDEO_MODELS: VideoModel[] = [...KLING_MODELS, ...FAL_VIDEO_MODELS];
+
 /** Every video model there is to pick from: OpenRouter's, plus those of the direct providers that are connected. */
 export async function videoModels(): Promise<VideoModel[]> {
-  return [...(await openrouterVideoModels()), ...(klingConnected() ? KLING_MODELS : [])];
+  return [...(await openrouterVideoModels()), ...(klingConnected() ? KLING_MODELS : []), ...(falConnected() ? FAL_VIDEO_MODELS : [])];
 }
 
 /** Finds a model whether or not its provider is connected, so a project that uses it can still say what it needs. */
 export async function videoModel(id: string): Promise<VideoModel> {
-  return KLING_MODELS.find((m) => m.id === id) ?? openrouterVideoModel(id);
+  return DIRECT_VIDEO_MODELS.find((m) => m.id === id) ?? openrouterVideoModel(id);
 }
 
 /** Models that make sound whether asked to or not. */
-export const alwaysHasSound = (id: string) => KLING_MODELS.some((m) => m.id === id && m.always_audio);
+export const alwaysHasSound = (id: string) => DIRECT_VIDEO_MODELS.some((m) => m.id === id && m.always_audio);
