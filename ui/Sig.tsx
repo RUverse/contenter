@@ -1,8 +1,8 @@
 import type { DataKind, Sig } from "./api";
 
-const PLURAL: Record<DataKind, string> = { image: "images", video: "videos", audio: "sounds", text: "texts" };
+const PLURAL: Record<DataKind, string> = { image: "images", video: "videos", audio: "sounds", model: "3D models", text: "texts" };
 /** The words people use: the Sound lane, a video "with sound". */
-const NAME: Record<DataKind, string> = { image: "image", video: "video", audio: "sound", text: "text" };
+const NAME: Record<DataKind, string> = { image: "image", video: "video", audio: "sound", model: "3D model", text: "text" };
 
 /** 12px glyph per data kind, drawn with the current text color. */
 export function KindIcon({ kind }: { kind: DataKind }) {
@@ -14,6 +14,8 @@ export function KindIcon({ kind }: { kind: DataKind }) {
       return <svg {...common}><rect x="1.2" y="2" width="9.6" height="8" rx="1.4" /><path d="M5 4.3v3.4L7.9 6z" fill="currentColor" strokeLinejoin="round" /></svg>;
     case "audio":
       return <svg {...common} strokeLinecap="round"><path d="M2 5v2M4.3 3.2v5.6M6.6 1.8v8.4M8.9 3.8v4.4M11 5.2v1.6" /></svg>;
+    case "model":
+      return <svg {...common} strokeLinejoin="round"><path d="M6 1.4l4.3 2.4v4.6L6 10.8 1.7 8.4V3.8z" /><path d="M1.9 3.9L6 6.2l4.1-2.3M6 6.2v4.4" /></svg>;
     case "text":
       return <svg {...common} strokeLinecap="round"><path d="M2.4 2.6h7.2M6 2.6v7" /></svg>;
   }

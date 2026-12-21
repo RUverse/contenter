@@ -1,11 +1,22 @@
-import type { Media, MediaKind } from "./types.ts";
+import { existsSync } from "node:fs";
+import { MODEL_VIEWS, type Media, type MediaKind, type ModelView } from "./types.ts";
 
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]);
 const AUDIO_EXT = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]);
+/** 3D models: binary glTF, one self-contained file (what Meshy and most tools export). */
+const MODEL_EXT = new Set(["glb"]);
 
 export function kindFromPath(path: string): MediaKind {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  return IMAGE_EXT.has(ext) ? "image" : AUDIO_EXT.has(ext) ? "audio" : "video";
+  return IMAGE_EXT.has(ext) ? "image" : AUDIO_EXT.has(ext) ? "audio" : MODEL_EXT.has(ext) ? "model" : "video";
+}
+
+/** Where a picture of a 3D model from one side is kept: next to the model, `chair.glb` → `chair.view-front.png`. */
+export const modelViewPath = (model: string, view: ModelView) => model.replace(/\.[^./]+$/, `.view-${view}.png`);
+
+/** The pictures of a 3D model that exist next to it. */
+export function modelViews(model: string): Partial<Record<ModelView, string>> {
+  return Object.fromEntries(MODEL_VIEWS.map((v) => [v, modelViewPath(model, v)] as const).filter(([, p]) => existsSync(p)));
 }
 
 export async function exec(cmd: string[]): Promise<string> {
@@ -46,6 +57,14 @@ async function ffprobe(path: string): Promise<ProbeInfo> {
 }
 
 export async function probe(path: string): Promise<Media> {
+  if (kindFromPath(path) === "model") {
+    if (!(await Bun.file(path).exists())) throw new Error(`No such file: ${path}`);
+    // a 3D model has no frames of its own; its size is that of its pictures, when it has them
+    const views = modelViews(path);
+    const front = views.front ?? Object.values(views)[0];
+    const size = front ? await probe(front).catch(() => null) : null;
+    return { kind: "model", path, width: size?.width ?? 0, height: size?.height ?? 0, ...(front ? { views } : {}) };
+  }
   const info = await ffprobe(path);
   const video = info.streams?.find((s) => s.codec_type === "video");
   const hasAudio = info.streams?.some((s) => s.codec_type === "audio") ?? false;
@@ -66,8 +85,8 @@ export async function probe(path: string): Promise<Media> {
 /** Lightweight description of any media file (for asset listings). */
 export async function describe(path: string): Promise<{ kind: string; width?: number; height?: number; duration?: number }> {
   const m = await probe(path);
-  return m.kind === "audio"
-    ? { kind: m.kind, duration: m.duration }
+  return m.kind === "audio" ? { kind: m.kind, duration: m.duration }
+    : m.kind === "model" ? { kind: m.kind, width: m.width, height: m.height }
     : { kind: m.kind, width: m.width, height: m.height, duration: m.duration };
 }
 

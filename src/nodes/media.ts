@@ -8,8 +8,8 @@ import type { NodeDef } from "../core/types.ts";
 // ------------------------------------------------------------------ media.load
 
 const LoadParams = z.object({
-  path: z.string().describe("image, video or audio file, relative to the project root (usually assets/<file>). Empty = a slot the user fills in the editor"),
-  expects: z.enum(["image", "video", "audio"]).optional().describe("what an empty slot is waiting for"),
+  path: z.string().describe("image, video or audio file, or a 3D model (.glb), relative to the project root (usually assets/<file>). Empty = a slot the user fills in the editor"),
+  expects: z.enum(["image", "video", "audio", "model"]).optional().describe("what an empty slot is waiting for"),
   label: z.string().max(60).optional().describe('what the slot is for, e.g. "Product photo"'),
 }).strict();
 
@@ -33,10 +33,10 @@ export const load: NodeDef<z.infer<typeof LoadParams>> = {
   title: "Your media",
   group: "media",
   hint: "A photo, video or sound of your own.",
-  description: "Loads an image, video or audio file from disk (see list_assets). Starting point for most graphs.",
+  description: "Loads an image, video or audio file, or a 3D model (.glb), from disk (see list_assets). Starting point for most graphs.",
   category: "source",
   version: 1,
-  io: { takes: [], gives: ["image", "video", "audio"] },
+  io: { takes: [], gives: ["image", "video", "audio", "model"] },
   output: ({ path, expects }) => (path ? kindFromPath(path) : expects ?? null),
   inputs: {},
   params: LoadParams,

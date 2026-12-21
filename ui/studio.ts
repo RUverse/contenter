@@ -127,6 +127,8 @@ export function defaultParams(type: string, format: Format): Record<string, unkn
     case "video.avatar":
       return { model: DEFAULT_AVATAR_MODEL, script: "", voice: "Cassidy (English, female)", resolution: "720p", aspect_ratio: nearestRatio(format, ["9:16", "16:9", "1:1"]) };
     case "video.recast": return { resolution: "1080P", enhance_realism: true, prompt: "" };
+    case "model.generate": return { model: "meshy-7.5" };
+    case "model.view": return { view: "back" };
     case "audio.speech": return { model: DEFAULT_SPEECH_MODEL, text: "" };
     case "audio.music": return { model: DEFAULT_MUSIC_MODEL, prompt: "" };
     case "image.generate": return { model: DEFAULT_IMAGE_MODEL, prompt: "", aspect_ratio: ratio };
@@ -138,7 +140,7 @@ export function defaultParams(type: string, format: Format): Record<string, unkn
 
 const BASE: Record<string, string> = {
   "media.fit": "crop", "media.adjust": "adjust", "media.film": "film", "media.match": "match", "media.text": "text", "image.generate": "image", "video.frame": "frame",
-  "video.generate": "video", "video.avatar": "talk", "video.recast": "recast", "audio.speech": "voice", "audio.music": "music",
+  "video.generate": "video", "video.avatar": "talk", "video.recast": "recast", "model.generate": "model3d", "model.view": "view", "audio.speech": "voice", "audio.music": "music",
 };
 
 export function newNodeId(project: Project, base: string, also: string[] = []): string {
@@ -211,6 +213,13 @@ export function videoPricePerSecond(m: VideoModel, resolution?: string): number 
   return Number.isFinite(v) ? (v as number) : null;
 }
 
+/** Meshy's models for Image → 3D (src/nodes/model3d.ts), best first. */
+const MESHY_MODELS = [
+  { id: "meshy-7.5", label: "Meshy 7.5", lite: false },
+  { id: "meshy-7.1", label: "Meshy 7.1", lite: false },
+  { id: "meshy-6-lite", label: "Meshy 6 Lite (fast, less detail)", lite: true },
+];
+
 /** One option in a model menu: its price, and why it can't be used with the node as it is wired. */
 export interface ModelOption { id: string; label: string; price: string; blocked?: string }
 
@@ -241,6 +250,17 @@ export function modelOptions(s: StudioCtx, node: ProjectNode, params: Record<str
       blocked: refs > m.max_references ? (m.max_references ? `takes only ${m.max_references} reference${m.max_references === 1 ? "" : "s"}` : "can't use reference images")
         : params.aspect_ratio && m.aspect_ratios && !m.aspect_ratios.includes(String(params.aspect_ratio)) ? `no ${params.aspect_ratio}` : undefined,
     }));
+  } else if (node.type === "model.generate") {
+    // Meshy's 3D models, in credits (2¢ each on the Pro plan), for a textured model
+    const textured = params.texture !== false;
+    const ultra = params.detail && params.detail !== "standard" ? 5 : 0;
+    list = MESHY_MODELS.map((m) => {
+      const credits = m.lite ? (textured ? 15 : 5) : (textured ? 30 : 20) + ultra;
+      return {
+        id: m.id, label: m.label, price: `${credits} credits, about ${money(credits * 0.02)}`,
+        blocked: m.lite && ultra ? "no Ultra detail" : undefined,
+      };
+    });
   } else if (node.type === "audio.speech") {
     list = s.speechModels.map((m) => ({ id: m.id, label: modelName(m.id), price: m.usd_per_1000_characters ? `${money(m.usd_per_1000_characters)} per 1,000 letters` : "free" }));
   } else if (node.type === "audio.music") {
@@ -274,6 +294,7 @@ export function coerceForModel(s: StudioCtx, type: string, params: Record<string
       if (params.size !== undefined) patch.size = null;
     }
   }
+  if (type === "model.generate" && modelId === "meshy-6-lite" && params.detail && params.detail !== "standard") patch.detail = null;
   if (type === "audio.speech") {
     const sm = s.speechModels.find((m) => m.id === modelId);
     // voices are per model: keep the name if the new model has it, otherwise take its first voice

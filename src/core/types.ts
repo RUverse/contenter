@@ -1,6 +1,9 @@
 import type { z } from "zod";
 
-export type MediaKind = "image" | "video" | "audio";
+export type MediaKind = "image" | "video" | "audio" | "model";
+/** The sides a 3D model is pictured from, turning around it. */
+export const MODEL_VIEWS = ["front", "right", "back", "left"] as const;
+export type ModelView = (typeof MODEL_VIEWS)[number];
 /** What a node can take or give: a media kind, or free text typed into the node (prompt, script). */
 export type DataKind = MediaKind | "text";
 
@@ -8,13 +11,15 @@ export type DataKind = MediaKind | "text";
 export interface Media {
   kind: MediaKind;
   path: string;
-  /** Pixels; 0 for audio. */
+  /** Pixels; 0 for audio. 3D models: the size of their pictures (views). */
   width: number;
   height: number;
   /** Seconds, videos and audio. */
   duration?: number;
   /** Videos: has a soundtrack. */
   hasAudio?: boolean;
+  /** 3D models (a .glb file): pictures of it from around, PNG files next to it (see modelViews). */
+  views?: Partial<Record<ModelView, string>>;
   /** How this output was made: USD spent and wall-clock seconds (generated nodes). */
   stats?: { cost?: number; seconds?: number };
 }
@@ -46,7 +51,7 @@ export interface NodeDef<P = any> {
   description: string;
   category: "source" | "generate" | "filter";
   /** Where it sits in the editor's library. */
-  group: "media" | "image" | "video" | "sound" | "tools";
+  group: "media" | "image" | "video" | "3d" | "sound" | "tools";
   /** One plain line for people (the description is written for the AI). */
   hint: string;
   /** Title as wired right now, e.g. "Image → Video" once a start image is connected. */

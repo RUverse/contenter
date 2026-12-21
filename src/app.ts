@@ -3,7 +3,7 @@ import { constants, copyFile, cp, mkdir, readdir, rename, rm, stat } from "node:
 import { basename, extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { Engine, canonical, sha, type NodeStatus, type Plan } from "./core/engine.ts";
-import { describe, kindFromPath, probe } from "./core/ffmpeg.ts";
+import { describe, kindFromPath, modelViewPath, probe } from "./core/ffmpeg.ts";
 import { recordSpend, spentOnProject, spentToday, typicalCost } from "./core/ledger.ts";
 import { contactSheet } from "./core/preview.ts";
 import {
@@ -22,11 +22,11 @@ import { applyFix, describeFailure, preflight, type FailureView, type Warning } 
 import type { FixId } from "./core/refusals.ts";
 import { noteTexts } from "./providers/notes.ts";
 import { fontExists } from "./core/text.ts";
-import type { DataKind, GraphNode, Media, MediaKind } from "./core/types.ts";
+import type { DataKind, GraphNode, Media, MediaKind, ModelView } from "./core/types.ts";
 import { registry } from "./nodes/index.ts";
 import { imageEdit } from "./nodes/image-edit.ts";
 import { EDIT_MODELS, EDIT_TYPE, EditStepSchema, hasEdits, splitEdits, type EditStep } from "./core/edits.ts";
-import { PROVIDERS, providerStatus, videoModels } from "./providers/index.ts";
+import { PROVIDERS, balances, forgetBalances, providerStatus, videoModels } from "./providers/index.ts";
 import {
   chat, imageModels, imagePrice, musicModels, musicPrice, pricePerSecond, speechModels, speechPrice,
 } from "./providers/openrouter.ts";
@@ -78,7 +78,7 @@ export interface Signature {
   gives: (DataKind | DataKind[])[];
 }
 
-const KIND_ORDER: DataKind[] = ["image", "video", "audio", "text"];
+const KIND_ORDER: DataKind[] = ["image", "video", "audio", "model", "text"];
 
 /** A timeline as it is sent in: ids on clips and sounds are optional and get assigned. */
 export type TimelinePatch = Partial<z.input<typeof TimelineSchema>>;
@@ -250,6 +250,7 @@ export class Studio {
   async setProviderKey(id: string, key: string | null) {
     const provider = PROVIDERS.find((p) => p.id === id);
     if (!provider) throw new Error(`unknown provider "${id}"`);
+    forgetBalances();
     if (key === null) {
       setSecret(provider.secret, null);
       return { connected: false, message: `${provider.name} is disconnected. The key was removed from .env.` };
@@ -272,7 +273,16 @@ export class Studio {
     const provider = PROVIDERS.find((p) => p.id === id);
     if (!provider) throw new Error(`unknown provider "${id}"`);
     if (!getSecret(provider.secret)) throw new Error(`${provider.name} has no key yet.`);
+    forgetBalances();
     return { connected: true, message: await provider.test() };
+  }
+
+  /**
+   * What is left to spend with each connected provider, in its own unit (dollars, credits or
+   * units), read from the providers themselves. Free; kept for a minute unless `fresh`.
+   */
+  async balances(fresh = false) {
+    return { providers: await balances(fresh), checked_at: new Date().toISOString() };
   }
 
   async budget() {
@@ -407,8 +417,12 @@ export class Studio {
 
   async listAssets() {
     const dir = join(this.root, "assets");
-    const files = (await readdir(dir, { recursive: true }).catch(() => [] as string[]))
+    const all = (await readdir(dir, { recursive: true }).catch(() => [] as string[]))
       .filter((f) => !f.startsWith("fonts/") && !basename(f).startsWith(".") && extname(f));
+    // a 3D model's pictures of itself (chair.view-front.png next to chair.glb) belong to the model
+    const models = new Set(all.filter((f) => kindFromPath(f) === "model").map((f) => f.replace(/\.[^./]+$/, "")));
+    const ofModel = (f: string) => models.has(/^(.*)\.view-(?:front|right|back|left)\.png$/.exec(f)?.[1] ?? "");
+    const files = all.filter((f) => !ofModel(f));
     const rows = await mapLimit(files, 8, async (f) => {
       const d = await describe(join(dir, f)).catch(() => null);
       return d ? { path: `assets/${f}`, ...d, ...(d.duration ? { duration: Number(d.duration.toFixed(2)) } : {}) } : null;
@@ -564,7 +578,7 @@ export class Studio {
         if (!thumb) {
           const ids = p.timeline.clips.map((c) => c.node).filter((x): x is string => !!x && !!p.graph.nodes[x]);
           const all = ids.length ? ids : Object.keys(p.graph.nodes);
-          thumb = (await this.statuses(p, all)).find((s) => s.media && s.media.kind !== "audio")?.media?.path ?? null;
+          thumb = (await this.statuses(p, all)).find((s) => s.media?.kind === "image" || s.media?.kind === "video")?.media?.path ?? null;
         }
         return {
           name, title: p.title ?? name, format: p.format, clips: p.timeline.clips.length,
@@ -1008,7 +1022,7 @@ export class Studio {
       if (opts.attach && scene) {
         const clip = pictures(p).find((c) => c.id === scene);
         const kind = registry[type]!.io.gives === "same" ? null : this.shapes(p, []).shape(id).kind;
-        if (clip && !clip.node && kind !== "audio") clip.node = id;
+        if (clip && !clip.node && kind !== "audio" && kind !== "model") clip.node = id;
       }
       return { id, ...p.graph.nodes[id] };
     });
@@ -1044,7 +1058,7 @@ export class Studio {
       if (patch.follow && patch.inputs) {
         const kind = this.shapes(p, await this.statuses(p, Object.keys(p.graph.nodes))).shape(id).kind;
         const sources = new Set(Object.values(patch.inputs).filter((v): v is string => !!v));
-        if (kind !== "audio") {
+        if (kind !== "audio" && kind !== "model") {
           for (const c of pictures(p)) {
             if (c.node && sources.has(c.node) && node.scene && sceneOfClip(p, c) === node.scene) {
               c.node = id;
@@ -1242,9 +1256,11 @@ export class Studio {
       };
       for (const [i, o] of (next.overlays ?? []).entries()) {
         if (o.node && shape(o.node).kind === "audio") throw new Error(`overlay ${i + 1}: "${o.node}" is audio; put it in audio (the sound track) instead`);
+        if (o.node && shape(o.node).kind === "model") throw new Error(`overlay ${i + 1}: "${o.node}" is a 3D model; add a model.view node after it and use that`);
       }
       for (const [i, c] of next.clips.entries()) {
         if (c.node && shape(c.node).kind === "audio") throw new Error(`clip ${i + 1}: "${c.node}" is audio; put it in audio (the sound track) or music instead`);
+        if (c.node && shape(c.node).kind === "model") throw new Error(`clip ${i + 1}: "${c.node}" is a 3D model; add a model.view node after it and use that`);
       }
       for (const [i, a] of (next.audio ?? []).entries()) {
         if (!p.graph.nodes[a.node]) throw new Error(`sound ${i + 1}: node "${a.node}" not found`);
@@ -1641,6 +1657,7 @@ export class Studio {
         const res = await this.engine.run(p.graph, targets, { project, log, onNodeError });
         await Promise.all(explaining);
         run.spent = res.spent;
+        if (res.spent > 0) forgetBalances(); // what is left with the provider changed
         // a target that failed because of a node before it: that node's error says it already
         const said = new Set(Object.values(run.errors));
         for (const [t, e] of Object.entries(res.errors)) if (!said.has(e)) run.errors[t] = e;
@@ -1654,6 +1671,10 @@ export class Studio {
           const dest = join(outDir, `${id}${extname(m.path)}`);
           await rm(dest, { force: true });
           await copyFile(m.path, dest, constants.COPYFILE_FICLONE); // APFS clone: instant, no extra disk
+          // a 3D model's pictures of itself go with it
+          for (const [view, src] of Object.entries(m.views ?? {})) {
+            await copyFile(src, modelViewPath(dest, view as ModelView), constants.COPYFILE_FICLONE).catch(() => {});
+          }
           run.outputs[id] = info(m, dest);
         }
         if (opts.render && !Object.keys(res.errors).length) {

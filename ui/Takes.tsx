@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, mediaUrl, money, thumbUrl, waveUrl, type OutputInfo, type ProjectNode, type Take, type TakesEstimate, type TakesList, type TakesRequest,
 } from "./api";
+import { ModelView } from "./ModelView";
 import { saveEdits } from "./nodeform";
 import { coerceForModel, editsOf, modelName, modelOptions, useStudio } from "./studio";
 
@@ -40,6 +41,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).rep
 
 /** A take's picture: a thumbnail (a video plays while the pointer is on it), or the full thing to compare. */
 function TakePicture({ output, big }: { output: OutputInfo; big?: boolean }) {
+  if (output.kind === "model") return big ? <ModelView file={output.file} label="3D model" /> : <img src={thumbUrl(output.file, 240)} alt="" loading="lazy" draggable={false} />;
   if (output.kind === "audio") {
     return big
       ? <div className="take-audio"><img src={waveUrl(output.file, 640)} alt="" /><audio controls src={mediaUrl(output.file)} /></div>

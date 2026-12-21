@@ -74,6 +74,7 @@ export function resolveOverlays(
     const name = `overlay ${i + 1}${o.title ? ` (${o.title})` : ""}`;
     if (!m && !opts.allowMissing) throw new Error(o.node ? `${name}: node "${o.node}" has no output yet` : `${name} is empty: add something to it or remove it`);
     if (m?.kind === "audio") throw new Error(`${name}: "${o.node}" is audio; put it on the sound track instead`);
+    if (m?.kind === "model") throw new Error(`${name}: "${o.node}" is a 3D model; show it through a 3D → Image node`);
     if (o.start >= total) continue;
     const t = clipTiming(o, m ?? opts.expected?.(o) ?? null);
     const len = Math.min(t.len, total - o.start);
@@ -114,6 +115,7 @@ export function resolveClips(
         : `clip ${i + 1}${c.title ? ` (${c.title})` : ""} is empty: add something to it or remove it from the timeline`);
     }
     if (m?.kind === "audio") throw new Error(`clip ${i + 1}: "${c.node}" is audio; put it on the sound track instead`);
+    if (m?.kind === "model") throw new Error(`clip ${i + 1}: "${c.node}" is a 3D model; show it through a 3D → Image node`);
     const t = clipTiming(c, m ?? opts.expected?.(c) ?? null);
     if (m?.kind === "video" && t.src < 0.1) {
       throw new Error(`clip ${i + 1} (${c.node}): in=${fmt(t.in)}s out=${fmt(t.in + t.src)}s leaves nothing (clip is ${fmt(m.duration ?? 0)}s)`);

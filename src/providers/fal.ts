@@ -1,4 +1,5 @@
 import { getSecret } from "../core/secrets.ts";
+import type { Balance } from "./index.ts";
 import type { VideoDriver, VideoJob } from "./openrouter.ts";
 
 /**
@@ -123,11 +124,37 @@ export function falVideo(endpoint: string, buildInput: () => Promise<Record<stri
   };
 }
 
-/** Checks the saved key with fal. Free: asks for the status of a request that doesn't exist. */
+/** Thrown when a provider has a balance but this key may not read it. */
+export class BalanceHidden extends Error {}
+
+/**
+ * Credit left on the account (fal's Platform API). Free. Only keys made with the Billing, Read-only
+ * or Full preset may read it; an ordinary API key gets 403.
+ */
+export async function falBalance(): Promise<Balance> {
+  const res = await fetch("https://api.fal.ai/v1/account/billing?expand=credits", {
+    headers: { Authorization: `Key ${key()}` }, signal: AbortSignal.timeout(20_000),
+  });
+  if (res.status === 401) throw new Error("fal.ai didn't accept the API key. Check it in Settings.");
+  if (res.status === 403) {
+    throw new BalanceHidden("This key can't read the balance. fal shows it only to keys made with the Billing, Read-only or Full preset; see fal.ai/dashboard/billing.");
+  }
+  if (!res.ok) throw new Error(`fal.ai ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const j = (await res.json()) as { credits?: { current_balance?: number; currency?: string } };
+  const left = j.credits?.current_balance;
+  if (typeof left !== "number") throw new Error("fal.ai didn't say the balance");
+  const usd = (j.credits?.currency ?? "USD") === "USD";
+  return { amount: Number(left.toFixed(2)), unit: usd ? "usd" : "credits", ...(usd ? { usd: Number(left.toFixed(2)) } : { note: `in ${j.credits?.currency}` }) };
+}
+
+/** Checks the saved key with fal. Free: asks for the status of a request that doesn't exist, then for the balance if the key may read it. */
 export async function testFal(): Promise<string> {
   const res = await fetch(`${QUEUE}/minimax/h3-max/recast/requests/00000000-0000-0000-0000-000000000000/status`, {
     headers: { Authorization: `Key ${key()}` }, signal: AbortSignal.timeout(20_000),
   });
   if (res.status === 401 || res.status === 403) throw new Error("fal.ai didn't accept the API key. Check it and paste it again.");
-  return "Connected. fal.ai doesn't report the balance here; see fal.ai/dashboard/billing.";
+  const balance = await falBalance().catch(() => null);
+  return balance
+    ? `Connected. $${balance.amount.toFixed(2)} of credit left.`
+    : "Connected. This key can't read the balance (fal shows it only to Billing, Read-only or Full keys); see fal.ai/dashboard/billing.";
 }

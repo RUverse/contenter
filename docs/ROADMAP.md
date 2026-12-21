@@ -5,7 +5,7 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 ## Done
 
 - Engine with content-addressed caching, resumable video jobs, spending ledger and a daily budget
-- Nodes: your media, text/image → image, text/image → video, talking photo, recast, voiceover, music, crop & resize, adjust colors (with warmth, tint and LUTs), film & VHS look, match colors, add text, grab frame
+- Nodes: your media, text/image → image, text/image → video, talking photo, recast, image → 3D, 3D → image, voiceover, music, crop & resize, adjust colors (with warmth, tint and LUTs), film & VHS look, match colors, add text, grab frame
 - Timeline: clips with trim, speed, volume, transitions and camera moves on stills; an overlay lane for cutaways over a talking clip; text; a sound track; music that ducks under speech; split, reorder, undo and redo
 - A canvas per clip, with shared nodes for things several clips use
 - Live preview of the timeline; full-quality export
@@ -14,6 +14,8 @@ Where Contenter is going. The aim stays the same: the results of the paid tools 
 - Improve prompt, model menus sorted by price that hide models a node can't use
 - Settings: providers and their keys, how to connect an agent, the daily limit
 - A second provider next to OpenRouter: Kling's own API for the Kling video models
+- Meshy as a fourth provider, for 3D: Image → 3D (one picture, or up to four sides of the same thing) with pictures of the model from every side, 3D → Image to use a side of it, and an interactive 3D preview
+- Providers as a hub: each provider's balance read from the provider (dollars, credits or units, with what expires when) in Settings and on the home screen, and for the agent (`get_balances`)
 - fal.ai as a third provider, for Recast: swap the people in an existing video for a character or anyone in a photo (MiniMax H3 Max Recast, the model behind ElevenLabs' and similar to Higgsfield's Recast)
 - Looks: LUTs with warmth and tint, a Film & VHS node, one look for the whole video, and Match colors, which makes a LUT from a reference frame
 - Library of styles, prompt snippets and characters, used through tokens in any prompt
@@ -67,6 +69,7 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 ## Later
 
 **More ways to generate**
+- More of Meshy: text → 3D, retexture, and rigging and animation (a character model that walks or dances, rendered as a clip); a turntable clip of a 3D model, rendered locally
 - More direct providers (more of fal.ai's models, Replicate, a local ComfyUI or Ollama) behind the same nodes, so a node can use whichever is cheapest; and the rest of Kling's API (Kling 4.0, 2.6 with sound, lip sync, avatar)
 - Lip sync node (video + audio → video), upscale and frame interpolation nodes, background removal, video → video restyle
 - A text node (script writer, describe an image) so prompts can flow between nodes

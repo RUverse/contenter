@@ -20,7 +20,7 @@ export const WorkflowSchema = z.object({
   inputs: z.array(z.object({
     id: z.string(),
     label: z.string(),
-    kind: z.enum(["image", "video", "audio"]),
+    kind: z.enum(["image", "video", "audio", "model"]),
     /** The media.load node this fills. */
     node: z.string(),
     hint: z.string().optional(),
@@ -113,7 +113,7 @@ export async function saveWorkflow(
   const { fields, places } = makeFields(body, specs);
   const inputs = Object.entries(body.graph.nodes).filter(([, n]) => n.type === "media.load").map(([id, n]) => {
     const path = typeof n.params?.path === "string" ? n.params.path : "";
-    const kind = path ? kindFromPath(path) : (n.params?.expects as "image" | "video" | "audio" | undefined) ?? "image";
+    const kind = path ? kindFromPath(path) : (n.params?.expects as "image" | "video" | "audio" | "model" | undefined) ?? "image";
     return { id, label: typeof n.params?.label === "string" ? n.params.label : id.replace(/[_-]+/g, " "), kind, node: id };
   });
   await mkdir(dir(root), { recursive: true });

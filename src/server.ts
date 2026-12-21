@@ -143,6 +143,7 @@ const server = Bun.serve({
       DELETE: api((req) => studio.setProviderKey(req.params.id, null)),
     },
     "/api/settings/providers/:id/test": { POST: api((req) => studio.testProvider(req.params.id)) },
+    "/api/settings/balances": { GET: api((req) => studio.balances(new URL(req.url).searchParams.has("fresh"))) },
     "/api/projects": {
       GET: api(() => studio.listProjects()),
       POST: api(async (req) => {

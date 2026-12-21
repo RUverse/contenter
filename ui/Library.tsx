@@ -14,6 +14,8 @@ const ITEMS: { group: Group; title: string; type: string; hint: string; price?: 
   { group: "video", title: "Image → Video", type: "video.generate", gives: "video", wire: true, hint: "Bring a still picture to life.", price: "from 3¢ a second" },
   { group: "video", title: "Text → Video", type: "video.generate", gives: "video", wire: false, hint: "A clip straight from your description.", price: "from 3¢ a second" },
   { group: "video", title: "Recast", type: "video.recast", gives: "video", wire: true, hint: "Swap the people in a video for the people in your photos, keeping the moves, camera and sound.", price: "about 30¢ a second" },
+  { group: "3d", title: "Image → 3D", type: "model.generate", gives: "model", wire: true, hint: "A 3D model of the thing or person in a picture. Connect more sides for a better back.", price: "about 60¢ (30 Meshy credits)" },
+  { group: "3d", title: "3D → Image", type: "model.view", gives: "image", wire: true, hint: "A 3D model from the front, a side or the back, to use as a picture." },
   { group: "video", title: "Talking photo", type: "video.avatar", gives: "video", wire: true, hint: "A photo of a person says exactly your script.", price: "about 5¢ a second" },
   { group: "sound", title: "Voiceover", type: "audio.speech", gives: "audio", wire: false, hint: "A voice reads your text.", price: "under 1¢ a sentence" },
   { group: "sound", title: "Music", type: "audio.music", gives: "audio", wire: false, hint: "A background track from a description.", price: "about 4¢" },
@@ -25,7 +27,7 @@ const ITEMS: { group: Group; title: string; type: string; hint: string; price?: 
   { group: "tools", title: "Grab frame", type: "video.frame", gives: "image", wire: true, hint: "A still from a video, to start the next clip where this one ends." },
 ];
 const GROUPS: { id: Group; label: string }[] = [
-  { id: "image", label: "Image" }, { id: "video", label: "Video" }, { id: "sound", label: "Sound" }, { id: "tools", label: "Free tools" },
+  { id: "image", label: "Image" }, { id: "video", label: "Video" }, { id: "3d", label: "3D" }, { id: "sound", label: "Sound" }, { id: "tools", label: "Free tools" },
 ];
 
 export function Library({ open, onToggle }: { open: boolean; onToggle(): void }) {
@@ -105,14 +107,16 @@ function Assets() {
       onDrop={(e) => { e.preventDefault(); setDragOver(false); void upload([...e.dataTransfer.files]); }}
     >
       <button type="button" className="btn wide" onClick={() => fileRef.current?.click()}>Upload photos, videos or sound</button>
-      <input ref={fileRef} type="file" multiple hidden accept="image/*,video/*,audio/*" onChange={(e) => void upload([...(e.target.files ?? [])])} />
+      <input ref={fileRef} type="file" multiple hidden accept="image/*,video/*,audio/*,.glb,model/gltf-binary" onChange={(e) => void upload([...(e.target.files ?? [])])} />
       {visual.length ? (
         <ul className="asset-grid">
           {visual.map((a) => (
             <li key={a.path}>
               <button type="button" className="asset" draggable onDragStart={drag(a)} onClick={() => add(a)}
-                title={`${a.path.replace("assets/", "")} (${a.width}×${a.height}). Click to add it to the open canvas, or drag it onto the canvas or the timeline.`}>
-                <img src={thumbUrl(a.path, 160)} alt="" loading="lazy" />
+                title={`${a.path.replace("assets/", "")} (${a.kind === "model" ? "3D model" : `${a.width}×${a.height}`}). Click to add it to the open canvas, or drag it onto the canvas or the timeline.`}>
+                {a.kind === "model"
+                  ? <span className="asset-model k-model" aria-label="3D model"><KindIcon kind="model" /></span>
+                  : <img src={thumbUrl(a.path, 160)} alt="" loading="lazy" />}
                 <span>{a.path.replace("assets/", "")}</span>
               </button>
             </li>
