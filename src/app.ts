@@ -28,7 +28,7 @@ import { imageEdit } from "./nodes/image-edit.ts";
 import { EDIT_MODELS, EDIT_TYPE, EditStepSchema, hasEdits, splitEdits, type EditStep } from "./core/edits.ts";
 import { DIRECT_VIDEO_MODELS, PROVIDERS, balances, forgetBalances, providerStatus, videoModels } from "./providers/index.ts";
 import {
-  chat, imageModels, imagePrice, musicModels, musicPrice, pricePerSecond, speechModels, speechPrice,
+  DEFAULT_VISION_MODEL, chat, imageModels, imagePrice, musicModels, musicPrice, pricePerSecond, speechModels, speechPrice,
 } from "./providers/openrouter.ts";
 import { getSecret, setSecret } from "./core/secrets.ts";
 import { libraryTokens } from "./core/library.ts";
@@ -49,8 +49,8 @@ const ConfigSchema = z.object({
   dailyBudgetEnabled: z.boolean().default(true),
   /** Text model that polishes prompts ("Improve prompt" in the editor). */
   promptModel: z.string().default("anthropic/claude-haiku-5.5"),
-  /** Model that looks at a reference video's frames and drafts the plan ("Copy a video you like"). Must take images. */
-  visionModel: z.string().default("anthropic/claude-sonnet-5.5"),
+  /** Model that looks at pictures: it drafts the plan from a reference video ("Copy a video you like") and is the Describe image node's default. Must take images. */
+  visionModel: z.string().default(DEFAULT_VISION_MODEL),
 });
 
 /** What a good prompt looks like for each kind of node, for the prompt helper. */
@@ -68,6 +68,8 @@ export interface OutputInfo {
   height: number;
   duration?: number;
   audio?: boolean;
+  /** Text results: the words. */
+  text?: string;
   stats?: { cost?: number; seconds?: number };
 }
 
@@ -150,8 +152,22 @@ const info = (m: Media, file = m.path): OutputInfo => ({
   file, kind: m.kind, width: m.width, height: m.height,
   ...(m.duration ? { duration: Number(m.duration.toFixed(2)) } : {}),
   ...(m.hasAudio ? { audio: true } : {}),
+  ...(m.text !== undefined ? { text: m.text } : {}),
   ...(m.stats ? { stats: m.stats } : {}),
 });
+
+/** Whether a node of this kind can be what a clip or overlay shows (null: not known yet). */
+const showable = (kind: MediaKind | null) => kind !== "audio" && kind !== "text" && kind !== "model";
+
+/** The inputs of a node that must be connected before it can run and aren't yet. */
+function unconnected(node: GraphNode): string[] {
+  return Object.entries(registry[node.type]?.inputs ?? {}).filter(([name, spec]) => !spec.optional && !node.inputs?.[name]).map(([name]) => name);
+}
+/** Said to whoever added or rewired a node that can't run yet. */
+const stillToConnect = (node: GraphNode) => {
+  const missing = unconnected(node);
+  return missing.length ? { connect_first: missing } : {};
+};
 
 /** What an edited picture's next run is, for how long it usually takes: one edit with its model. */
 function editAs(node: GraphNode): GraphNode {
@@ -333,6 +349,8 @@ export class Studio {
           [k, {
             kind: s.kind, optional: !!s.optional, label: s.label ?? k, more: !!s.more,
             ...(s.description ? { description: s.description } : {}),
+            // a text input: the param the connected words are added to
+            ...(s.into ? { into: s.into } : {}),
           }])),
         params,
       };
@@ -544,7 +562,7 @@ export class Studio {
       if (path && !(await Bun.file(resolve(this.root, path)).exists())) throw new Error(`file not found: ${path}`);
     }
     const project = instantiate(w, name, given.title ?? w.title, given);
-    this.engine.check(project.graph, Object.keys(project.graph.nodes));
+    this.engine.check(project.graph, Object.keys(project.graph.nodes), false);
     await saveProject(this.root, project);
     return project;
   }
@@ -578,7 +596,7 @@ export class Studio {
         if (!thumb) {
           const ids = p.timeline.clips.map((c) => c.node).filter((x): x is string => !!x && !!p.graph.nodes[x]);
           const all = ids.length ? ids : Object.keys(p.graph.nodes);
-          thumb = (await this.statuses(p, all)).find((s) => s.media?.kind === "image" || s.media?.kind === "video")?.media?.path ?? null;
+          thumb = (await this.statuses(p, all)).find((s) => s.media && (s.media.kind === "image" || s.media.kind === "video"))?.media?.path ?? null;
         }
         return {
           name, title: p.title ?? name, format: p.format, clips: p.timeline.clips.length,
@@ -851,7 +869,7 @@ export class Studio {
         shown.push(c.id);
       }
       if (!rewired.length && !shown.length) throw new Error(`Nothing else uses "${from}".`);
-      this.engine.check(p.graph, Object.keys(p.graph.nodes));
+      this.engine.check(p.graph, Object.keys(p.graph.nodes), false);
       return { rewired, shown };
     });
   }
@@ -885,7 +903,7 @@ export class Studio {
       if (gone.length) throw new Error(`Can't go back: ${gone.join(", ")} no longer exists.`);
       node.params = last.params;
       node.inputs = last.inputs;
-      this.engine.check(p.graph, Object.keys(p.graph.nodes));
+      this.engine.check(p.graph, Object.keys(p.graph.nodes), false);
       return { id, ...node };
     });
   }
@@ -898,7 +916,7 @@ export class Studio {
   async applyFix(project: string, id: string, fix: FixId, opts: { model?: string } = {}) {
     const done = await this.mutate(project, async (p) => {
       const r = await applyFix(p.graph, id, fix, opts);
-      this.engine.check(p.graph, Object.keys(p.graph.nodes));
+      this.engine.check(p.graph, Object.keys(p.graph.nodes), false);
       for (const c of r.changed) {
         const n = p.graph.nodes[c]!;
         await registry[n.type]!.validate?.((n.params ?? {}) as never, n.inputs ?? {}, false);
@@ -1016,15 +1034,16 @@ export class Studio {
         throw new Error(`no clip, overlay or sound "${scene}" on the timeline (has: ${pictures(p).map((c) => c.id).join(", ") || "none"})`);
       }
       p.graph.nodes[id] = { type, params, inputs, ...(scene ? { scene } : {}) };
-      this.engine.check(p.graph, [id]);
+      this.engine.check(p.graph, [id], false);
       await registry[type]!.validate?.(params as never, inputs, false);
       if (opts.position) p.ui = { ...p.ui, positions: { ...p.ui?.positions, [id]: opts.position } };
       if (opts.attach && scene) {
         const clip = pictures(p).find((c) => c.id === scene);
         const kind = registry[type]!.io.gives === "same" ? null : this.shapes(p, []).shape(id).kind;
-        if (clip && !clip.node && kind !== "audio" && kind !== "model") clip.node = id;
+        // a node still waiting for its picture is not what the clip shows yet
+        if (clip && !clip.node && showable(kind) && !unconnected(p.graph.nodes[id]!).length) clip.node = id;
       }
-      return { id, ...p.graph.nodes[id] };
+      return { id, ...p.graph.nodes[id], ...stillToConnect(p.graph.nodes[id]!) };
     });
   }
 
@@ -1053,12 +1072,12 @@ export class Studio {
         }
         node.inputs = merged;
       }
-      this.engine.check(p.graph, Object.keys(p.graph.nodes));
+      this.engine.check(p.graph, Object.keys(p.graph.nodes), false);
       await registry[node.type]!.validate?.((node.params ?? {}) as never, node.inputs ?? {}, false);
       if (patch.follow && patch.inputs) {
         const kind = this.shapes(p, await this.statuses(p, Object.keys(p.graph.nodes))).shape(id).kind;
         const sources = new Set(Object.values(patch.inputs).filter((v): v is string => !!v));
-        if (kind !== "audio" && kind !== "model") {
+        if (showable(kind)) {
           for (const c of pictures(p)) {
             if (c.node && sources.has(c.node) && node.scene && sceneOfClip(p, c) === node.scene) {
               c.node = id;
@@ -1068,7 +1087,7 @@ export class Studio {
           }
         }
       }
-      return { id, ...node };
+      return { id, ...node, ...stillToConnect(node) };
     });
   }
 
@@ -1147,7 +1166,7 @@ export class Studio {
         throw new Error(`no clip, overlay or sound "${opts.scene}" on the timeline (has: ${pictures(p).map((c) => c.id).join(", ") || "none"})`);
       }
       const node = duplicateNodeIn(p, id, newId, { params: opts.params, scene: opts.scene });
-      this.engine.check(p.graph, [newId]);
+      this.engine.check(p.graph, [newId], false);
       await registry[node.type]!.validate?.((node.params ?? {}) as never, node.inputs ?? {}, false);
       return { id: newId, copied_from: id, ...node };
     });
@@ -1257,10 +1276,12 @@ export class Studio {
       for (const [i, o] of (next.overlays ?? []).entries()) {
         if (o.node && shape(o.node).kind === "audio") throw new Error(`overlay ${i + 1}: "${o.node}" is audio; put it in audio (the sound track) instead`);
         if (o.node && shape(o.node).kind === "model") throw new Error(`overlay ${i + 1}: "${o.node}" is a 3D model; add a model.view node after it and use that`);
+        if (o.node && shape(o.node).kind === "text") throw new Error(`overlay ${i + 1}: "${o.node}" gives text, not a picture; connect it to a node's text input instead`);
       }
       for (const [i, c] of next.clips.entries()) {
         if (c.node && shape(c.node).kind === "audio") throw new Error(`clip ${i + 1}: "${c.node}" is audio; put it in audio (the sound track) or music instead`);
         if (c.node && shape(c.node).kind === "model") throw new Error(`clip ${i + 1}: "${c.node}" is a 3D model; add a model.view node after it and use that`);
+        if (c.node && shape(c.node).kind === "text") throw new Error(`clip ${i + 1}: "${c.node}" gives text, not a picture; connect it to a node's text input instead`);
       }
       for (const [i, a] of (next.audio ?? []).entries()) {
         if (!p.graph.nodes[a.node]) throw new Error(`sound ${i + 1}: node "${a.node}" not found`);
@@ -2019,7 +2040,8 @@ export class Studio {
         media = s.media;
       }
     }
-    const sheet = await contactSheet(media, frames, width);
+    // words have nothing to look at: they are in media.text
+    const sheet = media.kind === "text" ? { jpeg: null, times: [] } : await contactSheet(media, frames, width);
     return { ...sheet, media: info(media, relative(this.root, media.path)) };
   }
 

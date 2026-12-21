@@ -73,7 +73,7 @@ Animated titles, lower thirds, price tags, progress bars and logo stings are dra
 - More of Meshy: text → 3D, retexture, and rigging and animation (a character model that walks or dances, rendered as a clip); a turntable clip of a 3D model, rendered locally
 - More direct providers (more of fal.ai's models, Replicate, a local ComfyUI or Ollama) behind the same nodes, so a node can use whichever is cheapest; and the rest of Kling's API (Kling 4.0, 2.6 with sound, lip sync, avatar)
 - Lip sync node (video + audio → video), upscale and frame interpolation nodes, background removal, video → video restyle
-- A text node (script writer, describe an image) so prompts can flow between nodes
+- More text nodes (a script writer, describe a video) and text inputs on more nodes (voiceover, music), now that *Describe image* lets words flow from one node into another's prompt
 - A sound-effects node, once a sound-effects model is on OpenRouter (today effects come from the video models' own sound)
 - Start-and-end-frame chains made in one step ("continue this clip")
 

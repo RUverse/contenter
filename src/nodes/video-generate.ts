@@ -45,7 +45,8 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
     "Text → video, or image (+ text) → video when firstFrame (and optionally lastFrame) is connected. " +
     "The first frame should already have the target aspect ratio (use media.fit). Turn on generate_audio for " +
     "sound, including speech: put the line in quotes in the prompt. ref1..ref3 guide the subject or style without " +
-    "fixing a frame (only some models, e.g. Seedance; ignored when a frame is connected). Paid, takes ~20s-2min.",
+    "fixing a frame (only some models, e.g. Seedance; ignored when a frame is connected). Text from another node " +
+    "(image.describe) connected to the text input is added to the end of the prompt. Paid, takes ~20s-2min.",
   category: "generate",
   paid: true,
   version: 1,
@@ -59,6 +60,10 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
     ...Object.fromEntries(REFS.map((r, i) => [r, {
       kind: "image" as const, optional: true, more: true, label: `Reference ${i + 1}`, description: "reference image for subject or style",
     }])),
+    text: {
+      kind: "text", optional: true, label: "Text to add", into: "prompt",
+      description: "words made by another node (image.describe: a style or a description); added to the end of the prompt when this runs",
+    },
   },
   params: Params,
 
@@ -73,7 +78,7 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
     if (running && m.needs_first_frame && !inputs.firstFrame) throw new Error(`${m.name} animates a picture: connect a start image.`);
     if (running && m.provider === "kling") {
       if (!klingConnected()) throw new Error("This node uses Kling's own API, which isn't connected. Add the Kling key in Settings.");
-      if (!m.needs_first_frame && !p.prompt?.trim()) throw new Error("Describe what happens first.");
+      if (!m.needs_first_frame && !p.prompt?.trim() && !inputs.text) throw new Error("Describe what happens first.");
     }
     if (running && m.provider === "fal") {
       if (!falConnected()) throw new Error("This model runs through fal.ai, which isn't connected. Add the fal key in Settings.");

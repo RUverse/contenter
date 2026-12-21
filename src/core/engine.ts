@@ -78,6 +78,25 @@ export interface RunResult {
   errors: Record<string, string>;
 }
 
+/** The words of a text result. */
+export const textOf = async (m: Media): Promise<string> => m.text ?? (await Bun.file(m.path).text());
+
+/**
+ * A node's params as it runs: the words arriving on its text inputs are added to the params those
+ * inputs name (InputSpec.into), after what is typed there.
+ */
+export async function withConnectedText(def: NodeDef, params: Record<string, unknown>, inputs: Record<string, Media>): Promise<Record<string, unknown>> {
+  let out = params;
+  for (const [name, spec] of Object.entries(def.inputs)) {
+    const m = inputs[name];
+    if (!spec.into || m?.kind !== "text") continue;
+    const typed = typeof out[spec.into] === "string" ? (out[spec.into] as string).trim() : "";
+    const added = (await textOf(m)).trim();
+    out = { ...out, [spec.into]: [typed, added].filter(Boolean).join("\n\n") };
+  }
+  return out;
+}
+
 /** Identical work requested concurrently (two runs sharing a node) executes once. */
 const inflight = new Map<string, Promise<Media>>();
 
@@ -123,8 +142,13 @@ export class Engine {
     return d;
   }
 
-  /** Throws on unknown types, bad wiring, bad params or cycles. Returns targets' closure, upstream first. */
-  check(graph: Graph, targets: string[]): string[] {
+  /**
+   * Throws on unknown types, bad wiring, bad params or cycles. Returns targets' closure, upstream first.
+   * `running` is false while the graph is only being edited: a node can then be added before
+   * anything is connected to it, and a wire can be pulled out. An input that must be connected is
+   * asked for when the node is about to run.
+   */
+  check(graph: Graph, targets: string[], running = true): string[] {
     const order: string[] = [];
     const done = new Set<string>();
     const visiting = new Set<string>();
@@ -137,7 +161,9 @@ export class Engine {
       const def = this.registry[node.type];
       if (!def) throw new Error(`[${id}] unknown node type "${node.type}"`);
       for (const [name, spec] of Object.entries(def.inputs)) {
-        if (!node.inputs?.[name] && !spec.optional) throw new Error(`[${id}] missing required input "${name}"`);
+        if (running && !node.inputs?.[name] && !spec.optional) {
+          throw new Error(`[${id}] nothing is connected to "${spec.label ?? name}" yet (input "${name}"). Connect it first.`);
+        }
       }
       for (const name of Object.keys(node.inputs ?? {})) {
         if (!def.inputs[name]) throw new Error(`[${id}] ${node.type} has no input "${name}" (has: ${Object.keys(def.inputs).join(", ") || "none"})`);
@@ -475,14 +501,15 @@ export class Engine {
           }
         }
         const inputs = Object.fromEntries(entries);
+        const runParams = await withConnectedText(def, base, inputs);
         const last = { ...(canonical(full) !== canonical(node.params ?? {}) ? { expanded: full } : {}) };
 
         // what the node itself makes
         let media: Media;
-        if (def.cache === false) media = await def.run(base, inputs, this.ctx(id, keys[0]!, node, opts, log, [], (c) => (spent += c)));
+        if (def.cache === false) media = await def.run(runParams, inputs, this.ctx(id, keys[0]!, node, opts, log, [], (c) => (spent += c)));
         else {
           media = await produce(id, keys[0]!, {
-            make: (ctx) => def.run(base, inputs, ctx), as: node, paid: !!def.paid,
+            make: (ctx) => def.run(runParams, inputs, ctx), as: node, paid: !!def.paid,
             takeParams: keepEdits(node.params ?? {}, 0), ...(edits.length ? {} : { last }),
           });
         }

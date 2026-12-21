@@ -11,7 +11,7 @@ import { DND_ASSET, DND_NODE } from "./Library";
 import { KindIcon } from "./Sig";
 import { MediaSlot, ModelSelect, PromptBox, RunButton, StaleNote, useNodeDraft, type NodeDraft } from "./nodeform";
 import {
-  TEXT_FIELD, addNode, capabilityOptions, defaultParams, editsOf, idBaseFor, newNodeId, nextPosition, outputKind, placed, retryPatch, sceneNodes,
+  DESCRIBE_WHAT, TEXT_FIELD, addNode, capabilityOptions, defaultParams, editsOf, idBaseFor, newNodeId, nextPosition, nodeWords, outputKind, placed, retryPatch, sceneNodes,
   isPictureScene, sceneResult, sceneTitle, usedIn, useStudio, type StudioCtx,
 } from "./studio";
 
@@ -216,7 +216,7 @@ export function Canvas() {
     const dot = under?.closest?.(".react-flow__handle");
     const overInput = state.toHandle?.type === "target" ? { node: state.toHandle.nodeId, input: state.toHandle.id }
       : dot?.classList.contains("target") ? { node: dot.getAttribute("data-nodeid"), input: dot.getAttribute("data-handleid") } : null;
-    const say = (kind: string | null) => (kind === "audio" ? "sound" : kind === "image" ? "an image" : kind === "model" ? "a 3D model" : kind ? `a ${kind}` : "that");
+    const say = (kind: string | null) => (kind === "audio" ? "sound" : kind === "text" ? "text" : kind === "image" ? "an image" : kind === "model" ? "a 3D model" : kind ? `a ${kind}` : "that");
     const set = (target: string, inputs: Record<string, string | null>) => s.act(() => api.updateNode(project.name, target, { inputs }));
     /** The first input of `target` that takes what `source` gives and is still free. */
     const freeInput = (source: string, target: string) => {
@@ -428,7 +428,7 @@ const STATUS_LABEL: Record<ProjectNode["status"], string> = {
 };
 
 const optionLabel = (key: string, v: string | number) =>
-  key === "duration" ? `${v}s` : key === "view" ? `${String(v)[0]!.toUpperCase()}${String(v).slice(1)}` : key === "detail" ? (v === "standard" ? "Standard detail" : `Ultra ${v}`) : key === "preset" ? FILM_PRESETS[v as FilmPreset]?.title ?? String(v) : String(v);
+  key === "duration" ? `${v}s` : key === "view" ? `${String(v)[0]!.toUpperCase()}${String(v).slice(1)}` : key === "detail" ? (v === "standard" ? "Standard detail" : `Ultra ${v}`) : key === "preset" ? FILM_PRESETS[v as FilmPreset]?.title ?? String(v) : key === "what" ? DESCRIBE_WHAT[v] ?? String(v) : String(v);
 
 /** One compact setting on the card (aspect ratio, length, voice…), limited to what the model supports. */
 function Chip({ node, form, name, title }: { node: ProjectNode; form: NodeDraft; name: string; title: string }) {
@@ -450,6 +450,7 @@ function Chip({ node, form, name, title }: { node: ProjectNode; form: NodeDraft;
 
 const CHIPS: Record<string, [string, string][]> = {
   "image.generate": [["aspect_ratio", "Shape"]],
+  "image.describe": [["what", "What to describe"]],
   "video.generate": [["duration", "Length"], ["aspect_ratio", "Shape"]],
   "video.avatar": [["voice", "Voice"]],
   "video.recast": [["resolution", "Quality"]],
@@ -475,6 +476,7 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
   const stats = out?.stats;
   const kind = node.kind;
   const isAudio = kind === "audio";
+  const words = nodeWords(node);
   const ports = Object.entries(def?.inputs ?? {});
   // a visiting node is shown for reference: only what it is wired to, no controls
   const visible = ports.filter(([name, spec], i) => (visiting ? !!node.inputs[name]
@@ -500,7 +502,12 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
         {canBeResult && <button type="button" className="link-btn nodrag" onClick={useOnTimeline} title="Show this node's result in the clip">Use in clip</button>}
       </div>
 
-      {node.status === "empty" ? <MediaSlot node={node} /> : (
+      {node.status === "empty" ? <MediaSlot node={node} /> : kind === "text" ? (
+        <div className={`snode-words nodrag nowheel ${stale ? "is-stale" : ""} ${words ? "" : "is-empty"}`}>
+          {stale && <span className="snode-badge stale">Out of date</span>}
+          {words ?? "The description appears here. Connect this node to an image or video node to add it to that prompt."}
+        </div>
+      ) : (
         <div className={`snode-media ${isAudio ? "is-audio" : ""} ${stale ? "is-stale" : ""}`}>
           {stale && <span className="snode-badge stale">Out of date</span>}
           {src ? <img src={thumbUrl(src, 320)} alt="" loading="lazy" draggable={false}
@@ -542,7 +549,7 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
 
       {!visiting && stale && <StaleNote node={node} />}
 
-      {!visiting && TEXT_FIELD[node.type] && <PromptBox node={node} form={form} rows={node.type === "media.text" ? 2 : 4} />}
+      {!visiting && TEXT_FIELD[node.type] && <PromptBox node={node} form={form} rows={node.type === "media.text" || node.type === "image.describe" ? 2 : 4} />}
 
       {!visiting && def && (def.paid || CHIPS[node.type]) && (
         <div className="snode-chips">

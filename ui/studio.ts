@@ -132,6 +132,7 @@ export function defaultParams(type: string, format: Format): Record<string, unkn
     case "audio.speech": return { model: DEFAULT_SPEECH_MODEL, text: "" };
     case "audio.music": return { model: DEFAULT_MUSIC_MODEL, prompt: "" };
     case "image.generate": return { model: DEFAULT_IMAGE_MODEL, prompt: "", aspect_ratio: ratio };
+    case "image.describe": return { what: "style" };
     case "video.generate":
       return { model: DEFAULT_VIDEO_MODEL, prompt: "", duration: 4, resolution: "720p", aspect_ratio: nearestRatio(format, ["9:16", "16:9"]), generate_audio: false };
     default: return {};
@@ -139,7 +140,7 @@ export function defaultParams(type: string, format: Format): Record<string, unkn
 }
 
 const BASE: Record<string, string> = {
-  "media.fit": "crop", "media.adjust": "adjust", "media.film": "film", "media.match": "match", "media.text": "text", "image.generate": "image", "video.frame": "frame",
+  "media.fit": "crop", "media.adjust": "adjust", "media.film": "film", "media.match": "match", "media.text": "text", "image.generate": "image", "image.describe": "describe", "video.frame": "frame",
   "video.generate": "video", "video.avatar": "talk", "video.recast": "recast", "model.generate": "model3d", "model.view": "view", "audio.speech": "voice", "audio.music": "music",
 };
 
@@ -344,7 +345,16 @@ export const TEXT_FIELD: Record<string, { key: string; label: string; placeholde
   "video.avatar": { key: "script", label: "What they say", placeholder: "The exact words the person says." },
   "video.recast": { key: "prompt", label: "Who becomes whom (optional)", placeholder: "e.g. Only the woman on the left becomes the person in photo 1; everyone else stays as they are." },
   "media.text": { key: "text", label: "Text", placeholder: "Your headline. Enter for a new line." },
+  "image.describe": { key: "instructions", label: "What to look at (optional)", placeholder: "e.g. only the light and the colours, or the outfit in detail" },
 };
+
+/** What Describe image can write down, by the name a person would use. */
+export const DESCRIBE_WHAT: Record<string, string> = {
+  style: "Its style", subject: "What's in it", everything: "Everything (a full prompt)",
+};
+
+/** The words a node made (a description), current or from before its settings changed. */
+export const nodeWords = (n: ProjectNode): string | undefined => n.output?.text ?? n.previous?.output.text;
 
 // ------------------------------------------------------------ canvases (scenes)
 
