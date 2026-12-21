@@ -1,4 +1,5 @@
 import { getSecret } from "../core/secrets.ts";
+import type { Balance } from "./index.ts";
 import type { VideoDriver, VideoJob, VideoModel } from "./openrouter.ts";
 
 /**
@@ -200,15 +201,25 @@ interface Pack {
   status: string;
 }
 
-/** Checks the saved key with Kling and says what is left to spend. Free. */
-export async function testKling(): Promise<string> {
+/** Units left in the resource packs that are still live, and when the first of them expires. Free. */
+export async function klingBalance(): Promise<Balance> {
   const now = Date.now();
   const data = await call<{ resource_pack_subscribe_infos?: Pack[] }>(
     `/account/costs?start_time=${now - 365 * 864e5}&end_time=${now + 864e5}`,
   );
   const live = (data.resource_pack_subscribe_infos ?? []).filter((p) => p.status === "online" && p.remaining_quantity > 0);
-  if (!live.length) return "Connected, but there is no active resource pack. Buy one at kling.ai/dev/pricing before generating.";
+  if (!live.length) return { amount: 0, unit: "units", note: "No active resource pack. Buy one before generating." };
   const units = live.reduce((s, p) => s + p.remaining_quantity, 0);
-  const soonest = new Date(Math.min(...live.map((p) => p.invalid_time)));
-  return `Connected. About ${units.toFixed(0)} units left; the first pack expires ${soonest.toLocaleDateString()}.`;
+  const soonest = Math.min(...live.map((p) => p.invalid_time));
+  return {
+    amount: Math.round(units), unit: "units", expires_at: soonest,
+    note: `${live.length} pack${live.length === 1 ? "" : "s"}; the first expires ${new Date(soonest).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}.`,
+  };
+}
+
+/** Checks the saved key with Kling and says what is left to spend. Free. */
+export async function testKling(): Promise<string> {
+  const b = await klingBalance();
+  if (!b.amount) return "Connected, but there is no active resource pack. Buy one at kling.ai/dev/pricing before generating.";
+  return `Connected. About ${b.amount} units left; ${b.note?.replace(/^\d+ packs?; /, "")}`;
 }

@@ -1,13 +1,13 @@
 // Typed client for the local server (src/server.ts). Shapes mirror src/app.ts.
 
 /** What a node makes. "text" is words (a description of a picture) that other nodes add to their prompt. */
-export type Kind = "image" | "video" | "audio" | "text";
+export type Kind = "image" | "video" | "audio" | "model" | "text";
 /** Something a node made, or free text typed into a node (prompt, script). */
 export type DataKind = Kind;
 /** What a node takes or gives; a nested list means "one of these". */
 export type Sig = (DataKind | DataKind[])[];
 export type Category = "source" | "filter" | "generate";
-export type Group = "media" | "image" | "video" | "sound" | "tools";
+export type Group = "media" | "image" | "video" | "3d" | "sound" | "tools";
 
 export interface OutputInfo {
   file: string;
@@ -319,6 +319,12 @@ export interface Home { projects: ProjectCard[]; workflows: WorkflowCard[]; budg
 
 export interface ProviderStatus {
   id: string; name: string; about: string; billing: string; keyUrl: string; pricingUrl?: string;
+  /** Where to top up. */
+  billingUrl?: string;
+  /** What it powers here: "Video", "3D models"… */
+  powers: string[];
+  /** It can say what is left on the account. */
+  has_balance: boolean;
   connected: boolean;
   /** The end of the saved key, to recognise it by. The key itself never reaches the page. */
   key_hint: string | null;
@@ -330,6 +336,21 @@ export interface Settings {
   agent: { command: string; script: string; folder: string };
   daily_budget_usd: number;
   budget: Budget;
+}
+/** What is left to spend with a provider, in its own unit. */
+export interface Balance {
+  amount: number;
+  unit: "usd" | "credits" | "units";
+  /** Roughly in dollars, when known. */
+  usd?: number;
+  /** When the soonest part of it lapses (Unix ms). */
+  expires_at?: number;
+  note?: string;
+}
+export interface BalanceReport {
+  id: string; name: string; connected: boolean; balance?: Balance;
+  missing?: { why: "unsupported" | "hidden" | "error"; message: string };
+  billing_url?: string;
 }
 export interface Draft { file: string | null; duration: number; pending: string[]; /** Clips playing an earlier, out-of-date result. */ stale: string[] }
 
@@ -354,6 +375,7 @@ export const api = {
   saveProviderKey: (id: string, key: string) => call<{ connected: boolean; message: string }>("PUT", `/api/settings/providers/${id}`, { key }),
   removeProviderKey: (id: string) => call<{ connected: boolean; message: string }>("DELETE", `/api/settings/providers/${id}`),
   testProvider: (id: string) => call<{ connected: boolean; message: string }>("POST", `/api/settings/providers/${id}/test`),
+  balances: (fresh = false) => call<{ providers: BalanceReport[]; checked_at: string }>("GET", `/api/settings/balances${fresh ? "?fresh=1" : ""}`),
   createProject: (body: { title: string; format?: Partial<Format>; workflow?: string; inputs?: Record<string, string>; fields?: Record<string, string> }) =>
     call<{ name: string; title: string }>("POST", "/api/projects", body),
   project: (name: string) => call<Project>("GET", P(name)),

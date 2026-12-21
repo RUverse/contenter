@@ -216,7 +216,7 @@ export function Canvas() {
     const dot = under?.closest?.(".react-flow__handle");
     const overInput = state.toHandle?.type === "target" ? { node: state.toHandle.nodeId, input: state.toHandle.id }
       : dot?.classList.contains("target") ? { node: dot.getAttribute("data-nodeid"), input: dot.getAttribute("data-handleid") } : null;
-    const say = (kind: string | null) => (kind === "audio" ? "sound" : kind === "text" ? "text" : kind === "image" ? "an image" : kind ? `a ${kind}` : "that");
+    const say = (kind: string | null) => (kind === "audio" ? "sound" : kind === "text" ? "text" : kind === "image" ? "an image" : kind === "model" ? "a 3D model" : kind ? `a ${kind}` : "that");
     const set = (target: string, inputs: Record<string, string | null>) => s.act(() => api.updateNode(project.name, target, { inputs }));
     /** The first input of `target` that takes what `source` gives and is still free. */
     const freeInput = (source: string, target: string) => {
@@ -428,7 +428,7 @@ const STATUS_LABEL: Record<ProjectNode["status"], string> = {
 };
 
 const optionLabel = (key: string, v: string | number) =>
-  key === "duration" ? `${v}s` : key === "preset" ? FILM_PRESETS[v as FilmPreset]?.title ?? String(v) : key === "what" ? DESCRIBE_WHAT[v] ?? String(v) : String(v);
+  key === "duration" ? `${v}s` : key === "view" ? `${String(v)[0]!.toUpperCase()}${String(v).slice(1)}` : key === "detail" ? (v === "standard" ? "Standard detail" : `Ultra ${v}`) : key === "preset" ? FILM_PRESETS[v as FilmPreset]?.title ?? String(v) : key === "what" ? DESCRIBE_WHAT[v] ?? String(v) : String(v);
 
 /** One compact setting on the card (aspect ratio, length, voice…), limited to what the model supports. */
 function Chip({ node, form, name, title }: { node: ProjectNode; form: NodeDraft; name: string; title: string }) {
@@ -456,6 +456,8 @@ const CHIPS: Record<string, [string, string][]> = {
   "video.recast": [["resolution", "Quality"]],
   "audio.speech": [["voice", "Voice"]],
   "video.frame": [["at", "Which frame"]],
+  "model.generate": [["detail", "Shape detail"]],
+  "model.view": [["view", "Side"]],
   "media.fit": [["mode", "Fill or fit"]],
   "media.film": [["preset", "Style"]],
 };
@@ -508,9 +510,11 @@ function StudioNode({ data, selected }: NodeProps<SNode>) {
       ) : (
         <div className={`snode-media ${isAudio ? "is-audio" : ""} ${stale ? "is-stale" : ""}`}>
           {stale && <span className="snode-badge stale">Out of date</span>}
-          {src ? <img src={thumbUrl(src, 320)} alt="" loading="lazy" draggable={false} />
+          {src ? <img src={thumbUrl(src, 320)} alt="" loading="lazy" draggable={false}
+            onError={kind === "model" ? (e) => { e.currentTarget.style.visibility = "hidden"; } : undefined} />
             : <div className={isAudio ? "snode-placeholder wave" : "snode-placeholder"} aria-hidden="true" />}
           {out && out.kind !== "image" && out.duration ? <span className="snode-badge num">{secs(out.duration)}</span> : null}
+          {kind === "model" && <span className="snode-badge sound" title="A 3D model. Select it to turn it around in the preview, or add 3D → Image to use a side of it in a picture or video.">3D</span>}
           {kind === "video" && <span className="snode-badge sound" title={node.gives.includes("audio") ? "This video has its own sound" : "This video has no sound of its own"}>{node.gives.includes("audio") ? "with sound" : "silent"}</span>}
           {(node.take_count ?? 0) > 1 && <span className="snode-badge take-count" title="Versions this node has made. Select it to compare them and pick one.">{node.take_count} takes</span>}
           {editsOf(node.params).length > 0 && (

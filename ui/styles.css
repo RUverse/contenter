@@ -1,6 +1,6 @@
 /* Contenter. A neutral graphite room so pictures keep their own colour.
    Colour means one of two things: what kind of media something is (blue image, pink video,
-   green sound), or that pressing it makes or costs something (the yellow cue). */
+   green sound, violet 3D), or that pressing it makes or costs something (the yellow cue). */
 
 :root {
   --bg: #18181b;
@@ -20,6 +20,7 @@
   --k-image: #62b2f8;
   --k-video: #f283b6;
   --k-audio: #5ad2a2;
+  --k-model: #a993f5;
   --k-text: #c9c9d1;
   --k-none: #7c7c87;
   --danger: #f2706c;
@@ -54,6 +55,7 @@ a { color: var(--k-image); }
 .k-image { --k: var(--k-image); }
 .k-video { --k: var(--k-video); }
 .k-audio { --k: var(--k-audio); }
+.k-model { --k: var(--k-model); }
 .k-text, .k-clip { --k: var(--k-text); }
 .k-none { --k: var(--k-none); }
 
@@ -144,6 +146,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
 @media (max-width: 360px) {
   .home-top .wordmark { width: 28px; overflow: hidden; }
 }
+.home-balances { border: 0; background: none; padding: 0; cursor: pointer; color: var(--muted); font-size: 12px; }
+.home-balances:hover { color: var(--text); }
+.home-balances .low { color: var(--danger); }
+.home-balances .sep { color: var(--faint); }
 .home-hero { padding: 56px 0 44px; display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
 .home-hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(36px, 6vw, 64px); line-height: 1; letter-spacing: -0.03em; }
 .home-hero p { max-width: 56ch; color: var(--muted); font-size: 15px; line-height: 1.5; }
@@ -200,6 +206,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
 .slot-option img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .slot-option.active { outline: 2px solid var(--cue); outline-offset: 1px; }
 .slot-audio { display: grid; place-items: center; height: 100%; color: var(--k-audio); }
+.slot-audio.k-model { color: var(--k-model); font-size: 11px; font-weight: 600; }
 .slot-upload { width: 54px; height: 54px; display: grid; place-items: center; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 11.5px; cursor: pointer; }
 .slot-upload:hover { border-color: var(--muted); color: var(--text); }
 
@@ -237,6 +244,22 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
 .provider-form input:focus { border-color: var(--k-image); outline: none; }
 .provider-actions { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; align-items: center; }
 .provider-result { font-size: 12.5px; color: var(--k-audio); }
+.provider-powers { flex: 1; display: flex; flex-wrap: wrap; gap: 4px; }
+.tag { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--raised); color: var(--muted); white-space: nowrap; }
+.balance-line { font-size: 12.5px; }
+.balance-line.low strong, .balance-low { color: var(--danger); }
+
+/* what is left with each provider, at the top of Settings → Providers */
+.balances { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--panel); }
+.balances-head { display: flex; align-items: baseline; justify-content: space-between; }
+.balances-head h4 { margin: 0; }
+.balance-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.balance-card { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line-soft); }
+.balance-card.low { border-color: color-mix(in srgb, var(--danger) 55%, var(--line)); }
+.balance-name { font-size: 12px; color: var(--muted); }
+.balance-amount { font-family: var(--display); font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.balance-card.low .balance-amount { color: var(--danger); }
+.balance-sub { font-size: 11.5px; color: var(--faint); }
 .provider-result.field-error { color: var(--danger); }
 
 .price-table { border-collapse: collapse; width: 100%; max-width: 620px; font-size: 12.5px; }
@@ -334,6 +357,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
 }
 .asset:hover { border-color: var(--muted); }
 .asset img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+.asset .asset-model { display: grid; place-items: center; aspect-ratio: 1; padding: 0; color: var(--k-model); background: var(--well); }
+.asset .asset-model svg { width: 34px; height: 34px; stroke-width: 0.9; }
+.model-view { display: block; width: 100%; height: 100%; background: var(--well); --poster-color: transparent; }
 .asset span { font-size: 11px; color: var(--muted); padding: 3px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 .audio-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .audio-asset {
@@ -354,6 +380,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
 .sig-chip.kind-image svg { color: var(--k-image); }
 .sig-chip.kind-video svg { color: var(--k-video); }
 .sig-chip.kind-audio svg { color: var(--k-audio); }
+.sig-chip.kind-model svg { color: var(--k-model); }
 .sig-chip.kind-text svg { color: var(--k-text); }
 .sig-op { color: var(--faint); font-size: 11px; }
 .sig-arrow { color: var(--muted); margin-left: 2px; }
@@ -393,6 +420,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--cue); }
 .react-flow__edge.k-image .react-flow__edge-path { stroke: var(--k-image); }
 .react-flow__edge.k-video .react-flow__edge-path { stroke: var(--k-video); }
 .react-flow__edge.k-audio .react-flow__edge-path { stroke: var(--k-audio); }
+.react-flow__edge.k-model .react-flow__edge-path { stroke: var(--k-model); }
 .react-flow__edge.k-text .react-flow__edge-path { stroke: var(--k-text); }
 .react-flow__edge.selected .react-flow__edge-path { stroke-width: 3.5; }
 .react-flow__controls { box-shadow: none; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }

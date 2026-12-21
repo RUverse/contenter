@@ -8,6 +8,7 @@ A small studio for making AI videos, reels and ads on your own machine, paying o
 - **Workflows** are saved projects to start from: nodes, timeline and all. Two are included: a UGC product ad from one product photo, and a painterly animation of a man sharing his umbrella in New York.
 - Your **AI agent** can drive all of it over MCP (Claude Code, Claude Desktop, …) while you watch in the editor, and you can change anything by hand afterwards.
 - **Copy a video you like**: Contenter finds its continuous takes, cuts and camera moves and reads its sound, and can draft the plan for a remake.
+- **3D models** from a picture (through [Meshy](https://www.meshy.ai)): turn a product or a character into a model you can turn around, download as `.glb`, or use from any side as a picture.
 - A **library** keeps the styles, prompt snippets and characters you reuse, and **looks** (LUTs, film grain, VHS, *Match colors*) grade one clip or the whole video.
 
 Everything is a file in this folder: projects in `projects/`, your media in `assets/`, results in `output/`. Color looks (LUTs) for *Adjust colors* come from `luts/` (a few built in; `bun luts/make-luts.ts` remakes them) and from any `.cube` file you add, which goes to `assets/luts/`. The library is `library/` (starters in `library/builtin/`; your own entries are not in git).
@@ -56,7 +57,7 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 **Top bar**: undo and redo (`⌘Z`, `⇧⌘Z`; they also undo what your agent did), today's spending against your daily limit (and the project's spending against its cap, when it has one), **Generate all missing**, and **Export video**, which renders the full-quality file to `output/<project>/reel.mp4`. The **⋯** menu duplicates or deletes the project, or saves it as a workflow.
 
 **Settings** (top right on the home screen, the gear in the editor's top bar)
-- *Providers*: connect or disconnect a provider, check a connection, and see what a second of video costs through each. A key is checked before it is saved, and a key that doesn't work never replaces one that does. The page only ever shows the last four characters of a saved key.
+- *Providers*: every AI service you connect, in one place. *What's left* shows the balance of each connected provider, read from the provider itself (OpenRouter and fal in dollars, Meshy in credits with a dollar estimate, Kling in units of its prepaid packs, with what lapses when), marked when it runs low, with a *Top up* link; the home screen shows the same in one line. Each card says what the provider powers here, and you can connect or disconnect it, check the connection, and see what a second of video costs through each. A key is checked before it is saved, and a key that doesn't work never replaces one that does. The page only ever shows the last four characters of a saved key. fal only shows its balance to keys made with the Full, Read-only or Billing preset; with an ordinary key the card says so.
 - *Connect your agent*: the exact command and config for Claude Code, Claude Desktop and other MCP clients, with this folder's paths filled in.
 - *Spending*: the daily limit and what is left of it today. The limit can be switched off; the meter then disappears from the editor's top bar.
 
@@ -76,6 +77,8 @@ Open **Settings** (top right) and paste your [OpenRouter key](https://openrouter
 | Text → Image, Image → Image | `image.generate` 💲 | text + images → image | up to 8 reference images keep a person or product the same (a character's sheet, a product, a place), or are edited; *Text to add* takes another node's words |
 | Describe image | `image.describe` 💲 | image → text | a reverse prompt: a vision model writes down a picture's style (or what is in it, or a full prompt for it). Connect it to *Text to add* on an image or video node and the words go at the end of that prompt, so one reference picture gives several nodes the same look. Copy the words, or save them as a library style |
 | Text → Video, Image → Video | `video.generate` 💲 | text + image → video (+ sound) | start and end images; the card says *with sound* or *silent*, and the model menu says which models can make sound; *Text to add* takes another node's words |
+| Image → 3D | `model.generate` 💲 | image (up to 4) → 3D model | a textured 3D model (`.glb`) of the thing or person in the picture, plus pictures of it from the front, right, back and left. Connect the same thing from other sides (a character sheet's side and back views) and Meshy doesn't have to guess them. Meshy 7.5 (best), 7.1, or 6 Lite (cheaper, less detail); Ultra detail, material maps, an A or T pose for characters, a face count for lighter files. Needs the Meshy key |
+| 3D → Image | `model.view` | 3D model → image | the model from the front, right, back or left, to use as a reference picture or a start image (a turnaround from one photo) |
 | Talking photo | `video.avatar` 💲 | image + text → video + audio | a photo says exactly your script, lip-synced |
 | Recast | `video.recast` 💲 | video + image + text → video + audio | swaps the people in a video (5-30 s) for the people in your photos, one photo per person, keeping the moves, camera, cuts and sound; the prompt says who becomes whom. Needs the fal.ai key |
 | Voiceover | `audio.speech` 💲 | text → audio | a voice you pick reads your text |
@@ -105,11 +108,12 @@ A workflow is a JSON file in `workflows/`: a project's nodes, timeline and layou
 |---|---|---|
 | **OpenRouter** (needed) | every node: images, video, voices, music, the prompt helper | pay as you go from credit you top up |
 | **Kling, direct** (optional) | Kling 4.0 Flash (up to 20 s, always with sound, up to 9 reference images, write `@image_1` in the prompt to point at one) and Kling 2.5 Turbo (animates a start image) | prepaid packs of units that expire: trial packs from $9 for 30 days, standard packs from $500 for 180 days |
+| **Meshy** (optional) | the *Image → 3D* node: one picture of a product, a prop or a character (or up to four of its sides) becomes a textured 3D model with pictures of it from every side | credits from a Meshy plan (the API needs Pro, $20 a month for 1,000 credits, less paid yearly) or credit packs: 30 credits (about $0.60) for a textured model with Meshy 7.5, 15 with Meshy 6 Lite, +5 for Ultra detail |
 | **fal.ai** (optional) | the *Recast* node: MiniMax H3 Max Recast, the model behind ElevenLabs' Recast. A video (5-30 s, no shot over 15 s) and one photo per new person give back the same video with those people in it, keeping the moves, camera, cuts and sound | pay as you go from credit you top up: $0.17 a second at 1080p ($0.085 at 768p), plus about $0.15 per second of source video |
 
 Going direct is about which models you can reach, not about price. In November 2026 a second of 720p video cost $0.03 with the cheapest models on OpenRouter (Veo 3.1 Lite, Grok Imagine Video 1.5 Lite), $0.042 with Kling 2.5 Turbo and $0.094 with Kling 4.0 Flash at Kling's list prices. Settings shows the current comparison. A direct provider's models appear in the model menus once its key is saved, marked *direct*. fal.ai adds a node instead of models: *Recast* (Add → Video), for swapping a person in a video you already have, such as a library character into a dance clip.
 
-A provider is a small driver: an entry in `src/providers/index.ts` (name, key, a free connection check) and, for video, three functions in the shape of `src/providers/kling.ts` or `src/providers/fal.ts`: start a job, report on it, download the result.
+A provider is a small driver: an entry in `src/providers/index.ts` (name, key, what it powers, a free connection check and, when the provider has one, a free balance check) and, for video, three functions in the shape of `src/providers/kling.ts` or `src/providers/fal.ts`: start a job, report on it, download the result.
 
 ## Let your AI agent do it (MCP)
 

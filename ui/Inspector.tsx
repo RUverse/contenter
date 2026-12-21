@@ -104,6 +104,8 @@ const LABELS: Record<string, string> = {
   fit_frames: "Crop the start image to the clip's shape", width: "Width", height: "Height", seed: "Seed", take: "Version",
   warmth: "Warmth", tint: "Tint", lut_strength: "LUT strength", preset: "Style", bars: "Black bars",
   strength: "Strength", save_as: "Save the look as", what: "What to describe",
+  texture: "Paint it with the pictures' colors", pbr: "Material maps for realistic light (metal, roughness, bumps)", detail: "Shape detail",
+  pose: "Pose (for characters you will animate)", polycount: "About this many faces", texture_prompt: "Paint the surface from words instead", view: "Side",
   ...Object.fromEntries(FILM_CONTROLS.map((k) => [k, FILM_CONTROL_INFO[k].label])),
 };
 export const VALUE_LABELS: Record<string, Record<string, string>> = {
@@ -112,6 +114,9 @@ export const VALUE_LABELS: Record<string, Record<string, string>> = {
   duration: {},
   preset: Object.fromEntries(Object.entries(FILM_PRESETS).map(([id, p]) => [id, p.title])),
   what: DESCRIBE_WHAT,
+  detail: { standard: "Standard", "2k": "Ultra 2K (+5 credits)", "4k": "Ultra 4K (+5 credits)" },
+  pose: { "a-pose": "A pose (arms down at an angle)", "t-pose": "T pose (arms out)" },
+  view: { front: "Front", right: "Right", back: "Back", left: "Left" },
   bars: { none: "None", "1.85:1": "1.85:1 (wide film)", "2.39:1": "2.39:1 (scope)", "4:3": "4:3 (old TV, bars at the sides)" },
 };
 const signed = (v: number) => (v > 0 ? `+${v.toFixed(2)}` : v.toFixed(2));
@@ -209,7 +214,7 @@ function NodeInspector({ node }: { node: ProjectNode }) {
   const textKey = TEXT_FIELD[node.type]?.key;
   const isTextNode = node.type === "media.text";
 
-  const advanced = new Set(["seed", "take", "size", "voice_id", "fit_frames", "crop", "gamma", "anchor", "background", "strokeWidth", "maxWidth", "y"]);
+  const advanced = new Set(["seed", "take", "size", "voice_id", "fit_frames", "crop", "gamma", "anchor", "background", "strokeWidth", "maxWidth", "y", "polycount", "texture_prompt", "pbr"]);
   const hidden = new Set(["model", "expects", "label", "path", "size", ...(textKey ? [textKey] : [])]);
   if (isTextNode) for (const k of Object.keys(props)) hidden.add(k);
   if (node.type === "media.fit") { hidden.add("width"); hidden.add("height"); }
@@ -282,10 +287,12 @@ function NodeInspector({ node }: { node: ProjectNode }) {
 
       {out && (
         <dl className="facts">
-          <div><dt>Result</dt><dd className="num">{out.kind === "text" ? `${(out.text ?? "").split(/\s+/).filter(Boolean).length} words` : out.kind === "audio" ? `${secs(out.duration ?? 0)} of sound` : `${out.width}×${out.height}${out.duration ? `, ${secs(out.duration)}` : ""}${out.audio ? ", with sound" : ""}`}</dd></div>
+          <div><dt>Result</dt><dd className="num">{out.kind === "text" ? `${(out.text ?? "").split(/\s+/).filter(Boolean).length} words` : out.kind === "audio" ? `${secs(out.duration ?? 0)} of sound` : out.kind === "model" ? "3D model (.glb)" : `${out.width}×${out.height}${out.duration ? `, ${secs(out.duration)}` : ""}${out.audio ? ", with sound" : ""}`}</dd></div>
           {out.stats?.cost ? <div><dt>Cost</dt><dd className="num cost">{money(out.stats.cost)}</dd></div> : null}
           {out.stats?.seconds && def.paid ? <div><dt>Took</dt><dd className="num">{secs(out.stats.seconds)}</dd></div> : null}
-          <div><dt>File</dt><dd><a href={mediaUrl(out.file)} target="_blank" rel="noreferrer">Open</a></dd></div>
+          <div><dt>File</dt><dd>{out.kind === "model"
+            ? <a href={mediaUrl(out.file)} download={`${node.id}.glb`} title="For Blender, Unity, Unreal, a game engine or a web page">Download .glb</a>
+            : <a href={mediaUrl(out.file)} target="_blank" rel="noreferrer">Open</a>}</dd></div>
         </dl>
       )}
 

@@ -280,12 +280,12 @@ export function Timeline() {
     const up = await s.act(() => api.upload([...files]));
     if (!up) return;
     s.refreshAssets();
-    for (const a of up) if (a.kind !== "audio") await addMediaClip(s, a.path);
+    for (const a of up) if (a.kind === "image" || a.kind === "video") await addMediaClip(s, a.path);
   };
 
   const usedByClips = new Set([...tl.clips, ...(tl.overlays ?? [])].map((c) => c.node));
   const looseNodes = project.nodes.filter((n) => (n.kind === "video" || n.kind === "image") && !usedByClips.has(n.id));
-  const visualAssets = s.assets.filter((a) => a.kind !== "audio");
+  const visualAssets = s.assets.filter((a) => a.kind === "image" || a.kind === "video");
   const audioAssets = s.assets.filter((a) => a.kind === "audio");
   const usedBySounds = new Set((tl.audio ?? []).map((a) => a.node));
   const soundNodes = project.nodes.filter((n) => hasSound(n) && !usedBySounds.has(n.id) && n.id !== tl.music?.node);

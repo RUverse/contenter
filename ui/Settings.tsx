@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, money, type ProviderStatus, type Settings as SettingsData } from "./api";
+import { api, money, type BalanceReport, type ProviderStatus, type Settings as SettingsData } from "./api";
 import type { Notify } from "./App";
+import { BalanceLine, BalanceSummary, useBalances } from "./Balances";
 
 type Section = "providers" | "agent" | "spending";
 
@@ -40,16 +41,26 @@ export function Settings({ onClose, notify, start = "providers" }: { onClose(): 
 // ------------------------------------------------------------ providers
 
 function Providers({ data, reload }: { data: SettingsData; reload(): void }) {
+  // read again after a key is saved, checked or removed
+  const [version, setVersion] = useState(0);
+  const balances = useBalances(version);
+  const changed = () => { reload(); setVersion((v) => v + 1); };
+  // connected first, in the order they are listed
+  const providers = [...data.providers].sort((a, b) => Number(b.connected) - Number(a.connected));
   const cheapestDirect = data.video_prices.filter((p) => p.via !== "OpenRouter").sort((a, b) => a.usd_per_second - b.usd_per_second)[0];
   const cheapest = data.video_prices[0];
   return (
     <>
       <h3>Providers</h3>
       <p className="muted">
-        A provider is a service that runs the AI models. You pay each one directly, for what you use. Keys are saved in the <code>.env</code> file
-        in this project's folder on your computer and are only ever sent to the provider they belong to.
+        A provider is a service that runs the AI models. Connect the ones you use and Contenter uses each where it fits, and shows what is left
+        on each. You pay each one directly, for what you use. Keys are saved in the <code>.env</code> file in this project's folder on your
+        computer and are only ever sent to the provider they belong to.
       </p>
-      {data.providers.map((p) => <ProviderCard key={p.id} p={p} reload={reload} />)}
+      <BalanceSummary balances={balances} />
+      {providers.map((p) => (
+        <ProviderCard key={p.id} p={p} reload={changed} balance={balances.reports?.find((r) => r.id === p.id)} />
+      ))}
 
       <h4>What a second of 720p video costs</h4>
       <table className="price-table">
@@ -73,7 +84,7 @@ function Providers({ data, reload }: { data: SettingsData; reload(): void }) {
   );
 }
 
-function ProviderCard({ p, reload }: { p: ProviderStatus; reload(): void }) {
+function ProviderCard({ p, reload, balance }: { p: ProviderStatus; reload(): void; balance?: BalanceReport }) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -94,8 +105,10 @@ function ProviderCard({ p, reload }: { p: ProviderStatus; reload(): void }) {
     <section className={`provider ${p.connected ? "connected" : ""}`} aria-label={p.name}>
       <header className="provider-head">
         <h4>{p.name}</h4>
+        <span className="provider-powers">{p.powers.map((w) => <span key={w} className="tag">{w}</span>)}</span>
         <span className={p.connected ? "pill approved" : "pill"}>{p.connected ? `Connected, key ending ${p.key_hint?.replace("…", "")}` : "Not connected"}</span>
       </header>
+      {p.connected && balance?.connected && <BalanceLine report={balance} />}
       <p>{p.about}</p>
       <p className="muted">{p.billing}</p>
       <form className="provider-form" onSubmit={(e) => { e.preventDefault(); if (key.trim()) void run(() => api.saveProviderKey(p.id, key)); }}>

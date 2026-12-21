@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, money, thumbUrl, type Asset, type Home as HomeData, type ProjectCard, type WorkflowCard } from "./api";
 import { openProject, type Notify } from "./App";
+import { BalanceStrip } from "./Balances";
 import { FORMATS } from "./studio";
 
 const ago = (ms: number) => {
@@ -31,6 +32,7 @@ export function Home({ notify, openSettings, providersVersion }: { notify: Notif
               {money(home.budget.spent_today_usd)}{home.budget.limit_enabled ? ` of ${money(home.budget.daily_budget_usd)}` : ""} spent today
             </span>
           )}
+          <BalanceStrip onOpen={openSettings} version={providersVersion} />
           <button type="button" className="btn ghost" onClick={openSettings}>Settings</button>
         </span>
       </header>
@@ -183,7 +185,7 @@ function NewProject({ workflow, onClose, notify }: { workflow?: WorkflowCard; on
                   </button>
                 ))}
                 <label className="slot-upload">
-                  <input type="file" hidden accept={`${slot.kind}/*`} onChange={(e) => void upload(slot.id, e.target.files)} />
+                  <input type="file" hidden accept={slot.kind === "model" ? ".glb,model/gltf-binary" : `${slot.kind}/*`} onChange={(e) => void upload(slot.id, e.target.files)} />
                   <span>Upload</span>
                 </label>
               </div>

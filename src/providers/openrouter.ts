@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getSecret } from "../core/secrets.ts";
+import type { Balance } from "./index.ts";
 
 const BASE = "https://openrouter.ai/api/v1";
 const MODELS_TTL_MS = 6 * 60 * 60 * 1000;
@@ -408,9 +409,15 @@ export function chatPrice(m: TextModel, call: { promptTokens: number; completion
 // ---------------------------------------------------------------- account
 
 /** Checks the saved key with OpenRouter and says how much credit is left. Free. */
-export async function testOpenRouter(): Promise<string> {
+/** Credit left on the account, in dollars. Free. */
+export async function openrouterBalance(): Promise<Balance> {
   const credits = await api<{ data: { total_credits: number; total_usage: number } }>("/credits", {}, 20_000);
-  return `Connected. $${(credits.data.total_credits - credits.data.total_usage).toFixed(2)} of credit left.`;
+  const left = credits.data.total_credits - credits.data.total_usage;
+  return { amount: Number(left.toFixed(2)), unit: "usd", usd: Number(left.toFixed(2)) };
+}
+
+export async function testOpenRouter(): Promise<string> {
+  return `Connected. $${(await openrouterBalance()).amount.toFixed(2)} of credit left.`;
 }
 
 /** OpenRouter's video API as a driver. The request body is built only when the job is really submitted. */

@@ -24,6 +24,7 @@ How a project is put together
 - Sound stays with its picture: a talking clip belongs on the main video whole, with cutaways as overlays on top. Don't split a talking clip around b-roll or copy its audio to the sound track.
 - Canvas per clip: pass scene: "<clip id>" to add_node so the node appears on that clip's canvas, and point the clip at the node that makes its picture (clip.node). Nodes used by several clips (a character sheet, a product photo) get no scene: they are shared.
 - Nodes say what they take and give, e.g. image + text → video. list_node_types has every node, its inputs and params; get_project shows each node as wired now. An output only connects to an input of the same kind.
+- 3D: model.generate (Image → 3D, Meshy) turns a picture of a product or character into a 3D model; connect more sides of the same thing (a character sheet's side and back views) as image2..image4 for a better back. A 3D model can't go on the timeline: model.view gives a picture of it from the front, right, back or left, e.g. as a reference for image.generate or a start image for video.generate (a turnaround from one photo). Needs the Meshy key.
 - To reuse how a picture looks (a reverse prompt): image.describe reads an image and gives text (its style by default, or its subject, or a full prompt). Connect that node to the text input of image.generate or video.generate and its words are added to the end of their prompt when they run; preview shows the words. For a look used across projects, save the words as a library style instead.
 - To swap a person in an existing video for a character (keep the dance, camera and sound): media.load the video → video.recast with the character's front picture as person1 (needs the fal.ai key). The prompt says who becomes whom and who stays.
 - The usual chain for one clip: image.generate (the still) → video.generate with that still as firstFrame. Keep a character or product consistent by connecting the same reference image to every image.generate (ref1). video.frame grabs the last frame of a clip to start the next one from it.
@@ -51,6 +52,7 @@ Read the warnings that estimate and run_nodes return (and the notes on models in
 Cost rules:
 - Only generate nodes cost money. Finished nodes are cached; re-running them is free, so never recreate a node just to reuse its output.
 - Tell the user the estimate before spending more than about $0.50, and prefer cheap models. list_models has current prices and what each model supports.
+- get_balances says what is left with each connected provider (OpenRouter dollars, Meshy credits, Kling units, fal dollars). Check it before a large run, and tell the user when a provider is nearly empty instead of letting runs fail.
 - A daily budget is enforced by the server, and a project can have its own spending cap (get_storyboard → spending). If either blocks a run, ask the user; do not try to work around them.`;
 
 const icon = await Bun.file(`${ROOT}/spiral-eye-logo/favicon.png`).bytes();
@@ -106,10 +108,19 @@ server.registerTool("list_models", {
   annotations: { ...readOnly, openWorldHint: true },
 }, handler(async (a) => studio.models(a.kind, { aspectRatio: a.aspect_ratio, imageInput: a.image_input, limit: a.limit })));
 
+server.registerTool("get_balances", {
+  title: "Provider balances",
+  description:
+    "What is left to spend with each connected provider, read from the provider (free): OpenRouter and fal in dollars, Meshy in credits " +
+    "(with a dollar estimate), Kling in units of its prepaid packs, with what expires when. A provider whose key may not read its balance says so.",
+  inputSchema: { fresh: z.boolean().optional().describe("read again now instead of using the last minute's answer") },
+  annotations: { ...readOnly, openWorldHint: true },
+}, handler(async (a) => studio.balances(a.fresh)));
+
 server.registerTool("list_assets", {
   title: "List assets",
   description:
-    "Media files in assets/ (images, videos, audio for music) with size and duration, and color look files " +
+    "Media files in assets/ (images, videos, audio for music, 3D models as .glb) with size and duration, and color look files " +
     "(kind \"lut\", .cube) for media.adjust's lut param: the built-in ones in luts/ and the user's own.",
   annotations: readOnly,
 }, handler(async () => [
@@ -119,7 +130,7 @@ server.registerTool("list_assets", {
 
 server.registerTool("import_asset", {
   title: "Import asset",
-  description: "Copy a local file (image, video or audio, or a .cube/.3dl LUT) into assets/ so nodes and the timeline can use it.",
+  description: "Copy a local file (image, video or audio, a 3D model as .glb, or a .cube/.3dl LUT) into assets/ so nodes and the timeline can use it.",
   inputSchema: {
     source_path: z.string().describe("absolute path of the file to copy"),
     name: z.string().optional().describe("file name in assets/ (default: the source file name)"),

@@ -1,7 +1,7 @@
 import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { sha } from "./engine.ts";
-import { execBytes, kindFromPath, probe } from "./ffmpeg.ts";
+import { execBytes, kindFromPath, modelViews, probe } from "./ffmpeg.ts";
 import type { Media } from "./types.ts";
 
 /** Filter graph that draws a sound's loudness over time on the editor's dark background. */
@@ -13,6 +13,17 @@ const waveform = (w: number, h: number) =>
  * motion, framing and artifacts without downloading the video.
  */
 export async function contactSheet(media: Media, frames: number, width: number): Promise<{ jpeg: Uint8Array; times: number[] }> {
+  if (media.kind === "model") {
+    // a 3D model: its pictures from around it, side by side (front, right, back, left)
+    const views = Object.values(media.views ?? modelViews(media.path));
+    if (!views.length) throw new Error("This 3D model has no pictures to show. Open it in the editor to turn it around.");
+    const args = ["ffmpeg", "-v", "error"];
+    for (const v of views) args.push("-i", v);
+    const chains = views.map((_, i) => `[${i}:v]scale=${width}:-2:flags=lanczos,setsar=1[f${i}]`);
+    const stack = views.length === 1 ? "[f0]copy[out]" : `${views.map((_, i) => `[f${i}]`).join("")}hstack=inputs=${views.length}[out]`;
+    args.push("-filter_complex", [...chains, stack].join(";"), "-map", "[out]", "-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "-");
+    return { jpeg: await execBytes(args), times: [] };
+  }
   if (media.kind === "audio") {
     const jpeg = await execBytes([
       "ffmpeg", "-v", "error", "-i", media.path, "-filter_complex", waveform(Math.max(480, width * 3), 120),
@@ -45,6 +56,12 @@ export async function contactSheet(media: Media, frames: number, width: number):
  * re-rendered file gets a new thumbnail. Videos use a frame at 40% of their length.
  */
 export async function thumbnail(cacheRoot: string, path: string, width: number, wave = false): Promise<string> {
+  if (kindFromPath(path) === "model") {
+    // a 3D model is shown by its picture from the front; one without pictures has no thumbnail
+    const view = modelViews(path).front ?? Object.values(modelViews(path))[0];
+    if (!view) throw new Error("this 3D model has no pictures");
+    return thumbnail(cacheRoot, view, width);
+  }
   const st = await stat(path);
   const out = join(cacheRoot, "thumbs", `${sha(`${path}|${st.size}|${st.mtimeMs}|${width}${wave ? "|wave" : ""}`)}.jpg`);
   if (await Bun.file(out).exists()) return out;

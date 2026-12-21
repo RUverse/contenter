@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { mediaUrl, money, secs, thumbUrl, type Kind } from "./api";
+import { ModelView } from "./ModelView";
 import { playhead, useStudio } from "./studio";
 
 export function Preview() {
@@ -43,13 +44,17 @@ export function Preview() {
     const media: { file: string; kind: Kind } | null = o ? { file: o.file, kind: o.kind } : null;
     if (media && node && o) {
       body = media.kind === "text" ? <p className="frame-words">{o.text}</p>
+        : media.kind === "model"
+        ? <ModelView file={media.file} label={`3D model made by ${node.id}`} />
         : media.kind === "video"
         ? <video key={media.file} src={mediaUrl(media.file)} controls playsInline loop autoPlay muted />
         : media.kind === "audio"
           ? <div className="frame-audio"><img src={thumbUrl(media.file, 480)} alt="" /><audio key={media.file} src={mediaUrl(media.file)} controls /></div>
           : <img src={mediaUrl(media.file)} alt={`Result of ${node.id}`} />;
       caption = (
-        <>{earlier ? "Earlier result, out of date. " : ""}{node.title}, {o.kind === "text" ? "text" : o.kind === "audio" ? "sound" : `${o.width}×${o.height}`}{o.duration ? `, ${secs(o.duration)}` : ""}{o.stats?.cost ? `, ${money(o.stats.cost)}` : ""}. <a href={mediaUrl(media.file)} target="_blank" rel="noreferrer">Open</a></>
+        <>{earlier ? "Earlier result, out of date. " : ""}{node.title}, {o.kind === "text" ? "text" : o.kind === "audio" ? "sound" : o.kind === "model" ? "3D model, drag to turn it" : `${o.width}×${o.height}`}{o.duration ? `, ${secs(o.duration)}` : ""}{o.stats?.cost ? `, ${money(o.stats.cost)}` : ""}. {o.kind === "model"
+          ? <a href={mediaUrl(media.file)} download={`${node.id}.glb`}>Download .glb</a>
+          : <a href={mediaUrl(media.file)} target="_blank" rel="noreferrer">Open</a>}</>
       );
     } else {
       body = <p className="frame-empty">{node ? (node.status === "empty" ? "Choose a file for this node." : "Not made yet. Press Generate on the node.") : "Select a node to see its result here."}</p>;

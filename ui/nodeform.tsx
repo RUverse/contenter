@@ -239,14 +239,14 @@ export function MediaSlot({ node }: { node: ProjectNode }) {
         <div className="slot-pick">
           {options.slice(0, 8).map((a) => (
             <button key={a.path} type="button" className="slot-option" onClick={() => fill(a.path)} title={a.path.replace("assets/", "")}>
-              {a.kind === "audio" ? <span className="slot-audio">♪</span> : <img src={thumbUrl(a.path, 96)} alt={a.path.replace("assets/", "")} />}
+              {a.kind === "audio" ? <span className="slot-audio">♪</span> : a.kind === "model" ? <span className="slot-audio k-model">3D</span> : <img src={thumbUrl(a.path, 96)} alt={a.path.replace("assets/", "")} />}
             </button>
           ))}
         </div>
       )}
       <label className="btn small">
-        <input type="file" hidden accept={expects ? `${expects}/*` : "image/*,video/*,audio/*"} onChange={(e) => void upload(e.target.files)} />
-        Upload {expects === "image" ? "a photo" : expects === "video" ? "a video" : expects === "audio" ? "a sound" : "a file"}
+        <input type="file" hidden accept={expects === "model" ? ".glb,model/gltf-binary" : expects ? `${expects}/*` : "image/*,video/*,audio/*"} onChange={(e) => void upload(e.target.files)} />
+        Upload {expects === "image" ? "a photo" : expects === "video" ? "a video" : expects === "audio" ? "a sound" : expects === "model" ? "a 3D model (.glb)" : "a file"}
       </label>
     </div>
   );
