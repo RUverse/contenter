@@ -2,6 +2,7 @@ import { z } from "zod";
 import { exec } from "../core/ffmpeg.ts";
 import type { Media, NodeDef } from "../core/types.ts";
 import { alwaysHasSound, videoModel } from "../providers/index.ts";
+import { falConnected, falFile, falVideo, falVideoEndpoint } from "../providers/fal.ts";
 import { klingConnected, klingVideo } from "../providers/kling.ts";
 import { fileToDataUrl, openrouterVideo, pricePerSecond } from "../providers/openrouter.ts";
 import { runVideoJob } from "./video-job.ts";
@@ -74,13 +75,17 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
       if (!klingConnected()) throw new Error("This node uses Kling's own API, which isn't connected. Add the Kling key in Settings.");
       if (!m.needs_first_frame && !p.prompt?.trim()) throw new Error("Describe what happens first.");
     }
+    if (running && m.provider === "fal") {
+      if (!falConnected()) throw new Error("This model runs through fal.ai, which isn't connected. Add the fal key in Settings.");
+      if (!p.prompt?.trim()) throw new Error(`${m.name} needs words even with a picture: describe what happens.`);
+    }
   },
 
   async estimateCost(p) {
     const m = await videoModel(p.model);
     // a direct provider's table is exact about its default; OpenRouter's defaults are the model's own
-    const perSec = pricePerSecond(m, p.resolution ?? (m.provider ? m.supported_resolutions?.[0] : undefined), p.generate_audio, true);
-    const secs = p.duration ?? m.supported_durations?.[0];
+    const perSec = pricePerSecond(m, p.resolution ?? m.default_resolution ?? (m.provider ? m.supported_resolutions?.[0] : undefined), p.generate_audio, true);
+    const secs = p.duration ?? m.default_duration ?? m.supported_durations?.[0];
     return perSec != null && secs ? perSec * secs : null;
   },
 
@@ -123,6 +128,30 @@ export const videoGenerate: NodeDef<VideoGenerateParams> = {
           firstFrame: await frame("firstFrame", "first_frame"), lastFrame: await frame("lastFrame", "last_frame"),
           references: refs.map((r) => r.path),
         };
+      }));
+    }
+
+    if (m.provider === "fal") {
+      // fal's own defaults are 1080p and sound on; ask for what the card shows and was priced at instead
+      const resolution = p.resolution ?? m.default_resolution ?? m.supported_resolutions![0]!;
+      const duration = p.duration ?? m.default_duration ?? 5;
+      const fromImage = !!(inputs.firstFrame || inputs.lastFrame);
+      return runVideoJob(m.name, ctx, falVideo(falVideoEndpoint(m.id, fromImage), async () => {
+        if (refs.length > (m.max_references ?? 0)) throw new Error(`${m.name} takes no reference images. Connect a start or end image instead.`);
+        if (!p.prompt?.trim()) throw new Error(`${m.name} needs words even with a picture: describe what happens.`);
+        const start = await frame("firstFrame", "first_frame");
+        const end = await frame("lastFrame", "last_frame");
+        return {
+          prompt: p.prompt, resolution, duration, audio: !!p.generate_audio,
+          ...(p.aspect_ratio ? { aspect_ratio: p.aspect_ratio } : {}),
+          ...(start ? { start_image_url: await falFile(start) } : {}),
+          ...(end ? { end_image_url: await falFile(end) } : {}),
+        };
+      }, (result) => {
+        // billed per second made: the clip's real length when fal says it, else what was asked for
+        const perSec = pricePerSecond(m, resolution, false, true);
+        const secs = Number(result.duration ?? result.video?.duration) || duration;
+        return perSec != null ? perSec * secs : null;
       }));
     }
 

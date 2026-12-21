@@ -236,7 +236,7 @@ export function modelOptions(s: StudioCtx, node: ProjectNode, params: Record<str
         : params.aspect_ratio && m.aspect_ratios && !m.aspect_ratios.includes(String(params.aspect_ratio)) ? `no ${params.aspect_ratio}`
         : undefined;
       const sound = m.always_audio ? ", always with sound" : m.audio ? ", can make sound" : ", silent";
-      return { id: m.id, label: m.name ?? modelName(m.id), price: `${per ? `${money(per)}/s` : "priced by use"}${sound}${m.provider ? ", direct" : ""}`, blocked };
+      return { id: m.id, label: m.name ?? modelName(m.id), price: `${per ? `${money(per)}/s` : "priced by use"}${sound}${m.provider === "fal" ? ", through fal.ai" : m.provider ? ", direct" : ""}`, blocked };
     });
   } else if (node.type === "video.avatar") {
     list = s.videoModels.filter((m) => m.id.includes("avatar")).map((m) => {

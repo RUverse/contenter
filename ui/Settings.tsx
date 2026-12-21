@@ -68,16 +68,16 @@ function Providers({ data, reload }: { data: SettingsData; reload(): void }) {
         <tbody>
           {data.video_prices.map((r) => (
             <tr key={`${r.via}-${r.name}`} className={r.via === "OpenRouter" ? "" : "direct"}>
-              <td>{r.name}</td><td>{r.via}</td><td className="num">{money(r.usd_per_second)}</td><td>{r.sound ? (r.via === "OpenRouter" ? "optional, costs more" : r.name.includes("Flash") ? "always" : "yes") : "no"}</td>
+              <td>{r.name}</td><td>{r.via}</td><td className="num">{money(r.usd_per_second)}</td><td>{r.sound ? (r.via === "OpenRouter" ? "optional, costs more" : r.name.includes("Flash") ? "always" : r.via === "fal.ai" ? "optional, free" : "yes") : "no"}</td>
             </tr>
           ))}
         </tbody>
       </table>
       {cheapestDirect && cheapest && (
         <p className="hint">
-          The cheapest models through OpenRouter and Kling's direct prices, cheapest first. Going direct is
-          {cheapestDirect.usd_per_second <= cheapest.usd_per_second ? " currently the cheaper route." : " not cheaper today: it adds models OpenRouter doesn't carry, at a higher price and with prepaid packs that expire."}
-          {" "}Prices change; OpenRouter's are read live, Kling's are its list prices.
+          The cheapest models through OpenRouter, and the models reached directly (Kling, fal.ai), cheapest first.
+          {cheapestDirect.usd_per_second <= cheapest.usd_per_second ? " A direct route is currently the cheapest." : " Going direct is not cheaper today: it adds models OpenRouter doesn't carry."}
+          {" "}Prices change; OpenRouter's are read live, Kling's and fal's are their list prices (with fal's offers while they last).
         </p>
       )}
     </>

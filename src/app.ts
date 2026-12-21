@@ -26,12 +26,11 @@ import type { DataKind, GraphNode, Media, MediaKind, ModelView } from "./core/ty
 import { registry } from "./nodes/index.ts";
 import { imageEdit } from "./nodes/image-edit.ts";
 import { EDIT_MODELS, EDIT_TYPE, EditStepSchema, hasEdits, splitEdits, type EditStep } from "./core/edits.ts";
-import { PROVIDERS, balances, forgetBalances, providerStatus, videoModels } from "./providers/index.ts";
+import { DIRECT_VIDEO_MODELS, PROVIDERS, balances, forgetBalances, providerStatus, videoModels } from "./providers/index.ts";
 import {
   chat, imageModels, imagePrice, musicModels, musicPrice, pricePerSecond, speechModels, speechPrice,
 } from "./providers/openrouter.ts";
 import { getSecret, setSecret } from "./core/secrets.ts";
-import { KLING_MODELS } from "./providers/kling.ts";
 import { libraryTokens } from "./core/library.ts";
 import { StudioLibrary } from "./library.ts";
 import { checkAutopilotReview, orderStages, type Autopilot, type AutopilotStage, type ProjectSpending } from "./core/autopilot.ts";
@@ -218,8 +217,9 @@ export class Studio {
       .filter((r): r is typeof r & { usd_per_second: number } => r.usd_per_second != null)
       .sort((a, b) => a.usd_per_second - b.usd_per_second)
       .slice(0, 4);
-    const direct = KLING_MODELS.map((m) => ({
-      name: m.name, via: "Kling direct", usd_per_second: pricePerSecond(m, "720p", false, true) ?? 0, sound: !!m.generate_audio,
+    const direct = DIRECT_VIDEO_MODELS.map((m) => ({
+      name: m.name.replace(/ · fal\.ai$/, ""), via: m.provider === "fal" ? "fal.ai" : "Kling direct",
+      usd_per_second: pricePerSecond(m, "720p", false, true) ?? 0, sound: !!m.generate_audio,
     }));
     return {
       providers: providerStatus(),
